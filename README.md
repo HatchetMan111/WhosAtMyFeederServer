@@ -1,0 +1,249 @@
+# 🐦 WhosAtMyFeeder – Proxmox-Installer
+
+Ein-Klick-Installer für [WhosAtMyFeeder](https://github.com/mmcc-xx/WhosAtMyFeeder) auf
+Proxmox VE – im Stil der [Proxmox VE Community Scripts](https://community-scripts.org/).
+
+**WhosAtMyFeeder** ist ein Sidecar für [Frigate](https://frigate.video/): Frigate erkennt
+Vögel an der Futterstelle/Tränke und schickt Snapshots; WhosAtMyFeeder holt sich den
+besten Snapshot jedes Frigate-Events über MQTT, klassifiziert die Vogelart mit einem
+TFLite-Modell (Birdnet-ähnliches AIY-Modell), schreibt die Art als Frigate-Sublabel
+zurück und speichert die Erkennungen in SQLite. Dazu gibt es eine Web-UI mit
+Dashboard, Tages-/Stunden-/Arten-Auswertung, Snapshots und Video-Clips (direkt aus
+Frigate).
+
+## Voraussetzungen (für den Betrieb)
+
+1. **Frigate** läuft und ist vom Container aus erreichbar (Default-Port `5000`).
+2. Frigate trackt und snapshottet das Objekt `bird` (`objects.track: [bird]`,
+   `snapshots.enabled: true`).
+3. Frigate nutzt einen **MQTT-Broker**, den der Container erreichen kann.
+4. Bei HAOS-Frigate: Port `5000` im Frigate-Add-on explizit exponieren
+   (Configuration → Network → Web Interface `5000`).
+
+Der Installer fragt Frigate-URL, MQTT-Server, MQTT-Auth, Kameras, Objekt und Threshold
+interaktiv ab. Ohne Angaben landen die Upstream-Beispielwerte in der Config (mit
+deutlicher Warnung).
+
+## Installation (Einzeiler, auf dem Proxmox-Host als root)
+
+```bash
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)"
+```
+
+Das Script:
+
+- erstellt einen **unprivilegierten LXC** (Default: 2 vCPU, 2048 MB RAM, 10 GB Disk,
+  1024 MB Swap, Debian 13 bevorzugt, `nesting=1,keyctl=1`, `onboot=1`, Hostname
+  `whosatmyfeeder`, nächste freie CT-ID ab 200; Storage-Auto-Wahl: Thin-Pool zuerst).
+  Das Template wird **arch-bewusst** gewählt (amd64/arm64 passend zum Host) und der
+  Container-Start aktiv verifiziert (`pct create --start` meldet Spawn-Fehler nicht
+  über den Exit-Code).
+- installiert **Docker CE** (offizielles `get.docker.com`) und baut **aus dem
+  gepinnten Upstream-Commit** `787c6656` (letzter Master-Stand, 2023-07-23) das
+  winzige offizielle `Dockerfile` (`python:3.8` + `tflite_support`-Wheels, amd64 und
+  arm64). **Kein** `:latest` vom Docker Hub: das Image `mmcc73/whosatmyfeeder:latest`
+  ist veraltet (2023-06-14) und nur amd64.
+- ergänzt im Build-Context `libgl1` + `libglib2.0-0` im Dockerfile (OpenCV braucht
+  `libGL.so.1`; Upstream installierte nur `ffmpeg libsm6 libxext6` – idempotenter Patch).
+- schreibt `/opt/whosatmyfeeder/config/config.yml` (chmod 600) mit deinen
+  Frigate-/MQTT-/Kamera-Werten, `mqtt_auth`/Zugangsdaten und Threshold.
+- startet den Compose-Stack `whosatmyfeeder` (Port `7766`, Volumes `./config:/config`
+  und `./data:/data`, `restart: unless-stopped`, Zeitzone vom Host) und richtet
+  **systemd** ein (`whosatmyfeeder.service`, `Restart=always`, `ExecStartPre=build`,
+  `Requires=docker.service`) → reboot-sicher.
+- verifiziert: Service aktiv, Compose-Service läuft, Web-UI antwortet im CT (HTTP 2xx)
+  und vom Proxmox-Host aus erreichbar, MQTT-Verbindung wird in den Logs geprüft
+  (nicht-blockierende Warnung, falls der Broker noch nicht erreichbar ist).
+
+Am Ende bekommst du die URLs:
+
+- **Web-UI:** `http://<LXC-IP>:7766`
+- **Config:** `/opt/whosatmyfeeder/config/config.yml` (im Container)
+- **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container)
+
+### Optionen (hinter dem schließenden Anführungszeichen anhängen)
+
+```bash
+... " --id 210 --cores 2 --memory 2048 --rootfs 10
+... " --ip 192.168.1.50/24 --gateway 192.168.1.1                    # statische IP
+... " --frigate-url http://192.168.1.75:5000 --mqtt-server 192.168.1.75
+... " --mqtt-user bird --mqtt-password geheim --cameras birdcam,garden --threshold 0.7
+... " --mqtt-no-auth                                                # MQTT ohne Auth
+... " --port 8776 --tz Europe/Berlin                                # Host-Port / Zeitzone
+... " --version 0123456789abcdef...                                  # Upstream-Commit/Ref
+... " --sshkey /root/.ssh/id_ed25519.pub
+... " --yes                                                          # keine Prompts/Defaults
+... " --force                                                        # bestehenden CT neu aufsetzen
+```
+
+| Option | Bedeutung | Default |
+|---|---|---|
+| `--id ID` | Container-ID | nächste freie ab 200 |
+| `--hostname NAME` | Container-Hostname | `whosatmyfeeder` |
+| `--storage NAME` | Storage für rootfs | automatisch (Thin-Pool zuerst) |
+| `--rootfs GB` | Disk-Größe | `10` |
+| `--cores N` | vCPUs | `2` |
+| `--memory MB` | RAM | `2048` |
+| `--swap MB` | Swap | `1024` |
+| `--bridge BR` | Netzwerk-Bridge | `vmbr0` |
+| `--ip CIDR` / `--gateway GW` | statische IP statt DHCP | `dhcp` |
+| `--password PW` | Root-Passwort des CT | automatisch generiert |
+| `--sshkey PFAD/URL` | Public-Key für SSH-Login als root | – |
+| `--port PORT` | Web-UI-Port auf dem Host | `7766` |
+| `--tz ZONE` | Zeitzone (App-Container) | Host-Zeitzone, sonst `Europe/Berlin` |
+| `--frigate-url URL` | Frigate-URL | `http://192.168.1.75:5000` (Beispiel!) |
+| `--mqtt-server HOST` | MQTT-Broker, den Frigate nutzt | `192.168.1.75` (Beispiel!) |
+| `--mqtt-user` / `--mqtt-password` | MQTT-Zugangsdaten (Auth an) | `username` / `password` |
+| `--mqtt-no-auth` | MQTT ohne Benutzer/Passwort | Auth aus |
+| `--cameras LISTE` | Frigate-Kameranamen, kommagetrennt | `birdcam` |
+| `--object OBJ` | Frigate-Objekt | `bird` |
+| `--threshold N` | Klassifikations-Schwelle 0–1 | `0.7` |
+| `--version REF` | Upstream-Commit/Branch/Tag | gepinnter Commit `787c6656…` |
+| `--privileged` | Privileged Container (**nicht empfohlen**) | unprivileged |
+| `--force` | bestehenden CT löschen und neu anlegen | – |
+| `--yes` / `-y`, `--non-interactive` | Prompts/Rückfragen überspringen | interaktiv bei TTY |
+| `--update` / `--uninstall` / `--status` / `--debug` | Modi | Install |
+
+## Config nachträglich ändern
+
+Interaktiv (im Container):
+
+```bash
+pct enter <CTID>      # im Container: vi /opt/whosatmyfeeder/config/config.yml
+pct exec <CTID> -- docker compose --project-directory /opt/whosatmyfeeder restart
+```
+
+Oder per Installer-Flags (bestehende Config wird gemerged – nur die genannten Werte
+ändern sich):
+
+```bash
+... " --update --frigate-url http://192.168.1.75:5000 --mqtt-server 192.168.1.75 --cameras birdcam
+... " --update --mqtt-user bird --mqtt-password geheim        # Auth aktivieren
+... " --update --mqtt-no-auth                                  # Auth deaktivieren
+... " --update --threshold 0.8
+```
+
+Wichtig: `--update` ohne Config-Flags lässt `config.yml` und `/data` (SQLite-DB)
+unangetastet.
+
+## Update
+
+```bash
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)" --update
+```
+
+- holt den im Installer gepinnten Upstream-Stand (oder `--version REF`), baut das Image
+  neu (Layer-Cache macht unveränderte Stände schnell), startet den Stack neu
+- **Config + SQLite-DB bleiben erhalten**
+- beliebiger Stand: `... " --update --version <sha|branch|tag>`
+
+## Status / Deinstallation / Debug
+
+```bash
+... " --status      # Container, Service, Stack, Config-Übersicht, Image-Tag, MQTT, Web-UI
+... " --uninstall   # Container stoppen + löschen (ALLE Daten weg!); --yes überspringt Rückfrage
+... " --debug       # voller bash -x-Trace
+```
+
+Bei Fehlern gibt das Script die **komplette Fehlerkette** aus (Zeile, Befehl,
+Exit-Code, Log-Auszug, Container-Logs, `docker compose ps/logs`) und bleibt zur
+Inspektion stehen (`pct enter <CT-ID>`).
+
+## Ressourcen
+
+| Lastprofil | vCPU | RAM | Disk |
+|---|---|---|---|
+| leicht (wenige Events/Tag) | 1 | 1024 MB | 8 GB |
+| **Default** (Docker + Python/OpenCV/TFLite + Flask-UI) | 2 | 2048 MB | 10 GB |
+| build-/datenintensiv (viele Kameras, große DB) | 2 | 3072 MB | 16 GB+ |
+
+Der Build lädt `python:3.8` (~1 GB Basis) + pip-Wheels (~250 MB) – 10 GB Disk und
+2048 MB RAM (plus 1 GB Swap) sind für den Erst-Build komfortabel. Kein GPU/Coral
+nötig (TFLite läuft auf der CPU; `num_threads=4` im Upstream-Code).
+
+## Architektur im LXC
+
+```
+┌─ LXC „whosatmyfeeder“ (unprivileged, Docker-in-LXC) ─────────────┐
+│  systemd: whosatmyfeeder.service (Restart=always)                │
+│    ExecStartPre: docker compose build                            │
+│    ExecStart:    docker compose up --remove-orphans              │
+│                                                                  │
+│  docker compose (name: whosatmyfeeder):                          │
+│    whosatmyfeeder (build ./src, image whosatmyfeeder:<sha>)      │
+│      python speciesid.py (Flask-Web-UI + MQTT-Client)            │
+│      0.0.0.0:7766 → Host 0.0.0.0:<UI_PORT>                       │
+│      ./config → /config/config.yml                               │
+│      ./data   → /data/speciesid.db                               │
+│                                                                  │
+│  /opt/whosatmyfeeder/src        Upstream-Repo @ gepinntem Commit │
+│  /opt/whosatmyfeeder/config.yml  600 – Frigate/MQTT/Kameras       │
+│  /opt/whosatmyfeeder/data/       SQLite-DB (persistent)          │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+Ablauf: Frigate erkennt `bird` → MQTT-Event auf `<main_topic>/events` → WhosAtMyFeeder
+lädt den Snapshot (`/api/events/<id>/snapshot.jpg?crop=1`) → TFLite klassifiziert →
+bei Score > Threshold: Art in SQLite + Frigate-Sublabel (`common_name`, max. 20 Zeichen).
+Die Web-UI holt Snapshots/Clips/Thumbnails live aus Frigate.
+
+## Bekannte Stolpersteine
+
+- **Frigate-URL & MQTT müssen stimmen:** Ohne erreichbaren Broker bleibt die Web-UI
+  erreichbar (HTTP 200), aber es kommen keine Erkennungen an. Der Installer warnt
+  („MQTT-Verbindung (noch) nicht bestätigt“) und `--status` zeigt den MQTT-Status.
+- **Frigate-Konfiguration:** `objects.track: [bird]`, `snapshots.enabled: true`,
+  Kamera-Snapshots aktiv, MQTT bei Frigate aktiv. Ohne das gibt es keine Events.
+- **HAOS-Frigate:** Port `5000` im Add-on unter Configuration → Network → Web Interface
+  `5000` freigeben, sonst ist die API nicht im LAN erreichbar.
+- **Docker Hub `mmcc73/whosatmyfeeder:latest`:** veraltet (2023-06, amd64-only) –
+  deshalb wird lokal aus dem gepinnten Commit gebaut. Der letzte Upstream-Commit
+  (`787c6656`) setzte den UI-Port auf `7766` (passend zur Compose-Datei).
+- **`tflite_support==0.4.3`:** PyPI-Wheels existieren nur für Python 3.7–3.9 → deshalb
+  `python:3.8` wie im offiziellen Dockerfile. Ein Upgrade auf ein neueres Python
+  erfordert ein neueres `tflite-support`/`tflite-runtime` (dann Upstream-Code anpassen).
+- **`paho-mqtt==1.6.1`:** nur noch als Quell-Paket (pure Python) auf PyPI – pip baut es
+  beim Image-Build selbst; kein Problem, braucht nur Netz zu PyPI.
+- **OpenCV/libGL:** Upstream-Dockerfile installierte `libgl1` nicht; der Installer
+  patcht `libgl1` + `libglib2.0-0` idempotent in die apt-Zeile des Dockerfiles.
+- **Leere DB / erster Start:** Die Web-UI antwortet auch ohne Frigate-Verbindung mit
+  `200` (leere Tabellen). TFLite lädt das Modell beim Start – der erste Health-Check
+  kann einige Sekunden dauern.
+- **arm64/x86:** Template wird arch-bewusst gewählt (amd64/arm64); das Image baut auf
+  beiden Archs (`python:3.8` + cp38-Wheels für x86_64/aarch64). Auf arm64-Hosts läuft
+  der Build rein mit Wheels (kein gcc nötig).
+- **DNS im CT:** DHCP-DNS war auf Test-Hosts flaky; der Installer pollt 3× `getent`,
+  setzt sonst Fallback-Nameserver + dhclient-Hook (verhindert DHCP-Überschreiben).
+- **Firewall/LAN:** Port nur im LAN nutzen, keine pauschale Internet-Freigabe. Der CT
+  wird mit `--firewall 0` auf `vmbr0` erstellt; PVE-Firewall-Regeln bei Bedarf ergänzen.
+- **DHCP:** Der CT nutzt standardmäßig DHCP – Reservierung im Router empfohlen, damit
+  die URL stabil bleibt (statische IP geht per `--ip/--gateway`).
+- **Daten/Backup:** SQLite-DB + Config liegen unter `/opt/whosatmyfeeder` im CT. Ein
+  `--update`/Reinstall über `--update` erhält sie; `pct destroy`/`--uninstall` löscht
+  alles. Backup per `vzdump`/`pct backup` oder regelmäßigem Snapshot.
+- **Root-Passwort:** Wird beim Install einmal angezeigt – danach ändern.
+- **App läuft als root im unprivilegierten CT:** Das offizielle Image bringt keinen
+  `USER` mit; der LXC selbst ist unprivileged (Default). Unnötige Host-Rechte hat der
+  Container nicht.
+
+## Sicherheitshinweis
+
+Vor Installation eine Sicherung/Snapshot der bestehenden CTs/VMs bzw. der
+PVE-Konfiguration anlegen (`vzdump` / Snapshot). Das Script legt ausschließlich den
+neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--force` /
+`--uninstall`). MQTT-Zugangsdaten stehen in `config.yml` (chmod 600, im CT).
+
+## Tests
+
+- `bash -n install/whosatmyfeeder.sh`, `shellcheck -S warning install/whosatmyfeeder.sh` – sauber
+- `bash harness/run.sh` – **249/249 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
+  curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
+  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Fehlerketten, Status,
+  Uninstall)
+- Live-Lauf auf einem Proxmox-VE-Host steht noch aus (keine PVE-Umgebung im
+  Build-Kontext) – `--update`- und Reboot-Test danach auf dem Host prüfen.
+
+## Lizenz
+
+MIT – siehe [LICENSE](LICENSE). Upstream WhosAtMyFeeder hat keine deklarierte Lizenz
+im Repo; dieses Repository liefert nur den Installer, keinen Upstream-Code.
