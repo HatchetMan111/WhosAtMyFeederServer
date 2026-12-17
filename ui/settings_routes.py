@@ -213,18 +213,23 @@ def _test_connections(values):
 
 
 def _restart_soon(delay=2.5):
-    """Restart the app container by terminating PID 1 after the response is sent.
+    """Restart the app container after the response has been sent.
 
-    The compose service uses 'restart: unless-stopped', so Docker brings the
-    container back with the newly written config. Only runs when PID 1 is our
-    multiprocessing parent (real container); local tests never kill anything.
+    The upstream image uses the shell-form CMD `python ./speciesid.py`, so PID 1
+    is /bin/sh and the Flask process's parent is the main speciesid.py process.
+    We SIGKILL that parent (verified via /proc/<ppid>/cmdline so local tests never
+    touch unrelated processes); the shell exits, Docker's restart policy
+    (`restart: unless-stopped`) starts a fresh container with the new config.
     """
     def _do():
         if os.environ.get("WAMF_DISABLE_RESTART") == "1":
             return
         try:
-            if os.getppid() == 1:
-                os.kill(1, signal.SIGKILL)
+            ppid = os.getppid()
+            with open("/proc/%d/cmdline" % ppid, "rb") as fh:
+                cmdline = fh.read()
+            if b"speciesid.py" in cmdline:
+                os.kill(ppid, signal.SIGKILL)
         except Exception:
             pass
 
