@@ -96,6 +96,8 @@ LOG_FILE="/tmp/${APP_SLUG}-installer-$(date +%Y%m%d-%H%M%S).log"
 # hinter dem schließenden Anführungszeichen; der Installer erkennt sie via $0-Fallback)
 # shellcheck disable=SC2016  # Absicht: Literal, das zum Ausgeben gedacht ist
 ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"'
+# Settings-UI-Erweiterung für die bestehende Web-UI (/settings) – aus diesem Repo
+UI_RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui"
 
 # ── Farben & Logging ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -699,6 +701,7 @@ die(){ err "$1"; exit 1; }
 : "${UPSTREAM_REF:?UPSTREAM_REF fehlt (env)}"
 : "${UI_PORT:?UI_PORT fehlt (env)}"
 : "${WEBUI_PORT:?WEBUI_PORT fehlt (env)}"
+: "${UI_RAW_BASE:?UI_RAW_BASE fehlt (env)}"
 
 echo ">>> Abhängigkeiten (curl, git) sicherstellen ..."
 need_apt=0
@@ -765,6 +768,31 @@ if grep -q 'apt-get install ffmpeg libsm6 libxext6' "$SRC_DIR/Dockerfile" \
     sed -i 's/apt-get install ffmpeg libsm6 libxext6/apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0/' "$SRC_DIR/Dockerfile"
     echo "    Dockerfile: libgl1 + libglib2.0-0 ergänzt (OpenCV-Laufzeitabhängigkeit)"
 fi
+echo ">>> Einstellungen-UI einbauen (Frigate/MQTT per Weboberfläche unter /settings) ..."
+curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
+    "$UI_RAW_BASE/settings_routes.py" -o "$SRC_DIR/settings_routes.py" \
+    || die "Settings-UI konnte nicht geladen werden ($UI_RAW_BASE/settings_routes.py).\n  Debug: curl -fsSL $UI_RAW_BASE/settings_routes.py"
+mkdir -p "$SRC_DIR/templates"
+curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
+    "$UI_RAW_BASE/templates/settings.html" -o "$SRC_DIR/templates/settings.html" \
+    || die "Settings-Template konnte nicht geladen werden ($UI_RAW_BASE/templates/settings.html)."
+# webui.py: Blueprint importieren und registrieren (idempotent)
+if ! grep -q 'settings_routes' "$SRC_DIR/webui.py"; then
+    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp' "$SRC_DIR/webui.py"
+    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"
+    grep -q 'settings_routes' "$SRC_DIR/webui.py" || die "webui.py-Patch (Settings-Blueprint) fehlgeschlagen."
+fi
+# base.html: Nav-Link "Einstellungen" ergänzen (idempotent)
+if ! grep -q 'settings.settings' "$SRC_DIR/templates/base.html"; then
+    sed -i "s|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\">|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\"><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('settings.settings') }}\">⚙️ Einstellungen</a></li>|" "$SRC_DIR/templates/base.html"
+    grep -q 'settings.settings' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Einstellungen-Navlink) fehlgeschlagen."
+fi
+# Dockerfile: settings_routes.py mit ins Image kopieren (idempotent)
+if ! grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile"; then
+    sed -i '/^COPY queries.py \.$/a COPY settings_routes.py .' "$SRC_DIR/Dockerfile"
+    grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile" || die "Dockerfile-Patch (settings_routes.py) fehlgeschlagen."
+fi
+ok "Einstellungen-UI eingebaut (/settings)"
 ok "Upstream-Quelle bereit (${REF_SHORT})"
 
 echo ">>> Config & Datenverzeichnis vorbereiten ..."
@@ -963,6 +991,7 @@ run_inner_setup() {
         OBJECT_IN="$OBJECT" \
         THRESHOLD_IN="$THRESHOLD" \
         HOST_DNS="${host_dns:-1.1.1.1}" \
+        UI_RAW_BASE="$UI_RAW_BASE" \
         bash -c 'set -o pipefail; bash /root/setup-inner.sh 2>&1 | tee /var/log/whosatmyfeeder-setup.log'; then
         err "In-Container-Setup fehlgeschlagen – Details im Log oben (Setup-Log: /var/log/whosatmyfeeder-setup.log)."
         return 1
@@ -1046,6 +1075,7 @@ print_summary() {
     echo ""
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════════════${NC}"
     echo -e "  ${GREEN}  🌐 Web-UI:    http://${ct_ip}:${UI_PORT}${NC}"
+    echo -e "  ${GREEN}  ⚙️  Einstellungen: http://${ct_ip}:${UI_PORT}/settings${NC}"
     echo -e "  ${GREEN}  🐚 Terminal:  pct enter ${CT_ID}${NC}"
     if [[ -n "$CT_PASSWORD" ]]; then
         echo -e "  ${GREEN}  🔑 Root-PW:   ${CT_PASSWORD}${NC}"
@@ -1062,6 +1092,7 @@ print_summary() {
     echo "  3. Frigate-URL ist vom Container aus erreichbar (Port 5000)"
     echo ""
     echo -e "  ${CYAN}Konfiguration anpassen (Frigate-URL, MQTT, Kameras, Threshold):${NC}"
+    echo "     http://${ct_ip}:${UI_PORT}/settings   (im Browser – mit Test-Button + Auto-Neustart)"
     echo "     pct enter ${CT_ID}   →   vi ${APP_DIR}/config/config.yml (Editor der Wahl)"
     echo "     pct exec ${CT_ID} -- docker compose --project-directory ${APP_DIR} restart"
     echo "     oder per Installer-Flags:"

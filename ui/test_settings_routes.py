@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Lokale Tests für die Settings-UI (settings_routes.py).
+
+Läuft ohne Container/Netz:
+    python3 ui/test_settings_routes.py
+"""
+
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+from flask import Flask
+
+UI_DIR = Path(__file__).resolve().parent
+
+SEED_CONFIG = """frigate:
+  frigate_url: 'http://10.120.9.9:5000'
+  mqtt_server: '10.120.9.8'
+  mqtt_auth: false
+  mqtt_username: 'birduser'
+  mqtt_password: 'secret-pass'
+  main_topic: 'frigate'
+  camera:
+    - 'birdcam'
+    - 'garden'
+  object: 'bird'
+classification:
+  model: 'model.tflite'
+  threshold: 0.7
+webui:
+  port: 7766
+  host: 0.0.0.0
+"""
+
+BASE_TEMPLATE = """<!doctype html>
+<html><head><title>{% block title %}{% endblock %}</title></head>
+<body>{% block content %}{% endblock %}</body></html>
+"""
+
+
+class SettingsUiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "config").mkdir()
+        (root / "templates").mkdir()
+        (root / "config" / "config.yml").write_text(SEED_CONFIG, encoding="utf-8")
+        (root / "templates" / "base.html").write_text(BASE_TEMPLATE, encoding="utf-8")
+        (root / "templates" / "settings.html").write_text(
+            (UI_DIR / "templates" / "settings.html").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        os.environ["WAMF_CONFIG_PATH"] = str(root / "config" / "config.yml")
+        os.environ["WAMF_DISABLE_RESTART"] = "1"
+
+        spec = importlib.util.spec_from_file_location(
+            "settings_routes_test", str(UI_DIR / "settings_routes.py")
+        )
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.config_path = root / "config" / "config.yml"
+
+        app = Flask(__name__, template_folder=str(root / "templates"))
+        app.register_blueprint(self.mod.settings_bp)
+        app.add_url_rule("/", "index", lambda: "ok")
+        self.client = app.test_client()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cfg(self):
+        return yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+
+    def test_get_shows_form_without_password(self):
+        resp = self.client.get("/settings")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Frigate-URL", html)
+        self.assertIn("MQTT-Broker-Host", html)
+        self.assertIn("10.120.9.9:5000", html)
+        self.assertIn("birdcam, garden", html)
+        self.assertNotIn("secret-pass", html)
+        self.assertIn("Speichern &amp; Neu starten", html)
+        self.assertIn("Verbindungen testen", html)
+
+    def test_validation_errors_keep_config(self):
+        before = self.config_path.read_text(encoding="utf-8")
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "save",
+                "frigate_url": "ftp://bad",
+                "mqtt_server": "bad host",
+                "mqtt_auth": "on",
+                "mqtt_username": "",
+                "cameras": "bad cam!",
+                "object": "bird",
+                "threshold": "2",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Bitte korrigieren", html)
+        self.assertIn("Frigate-URL muss", html)
+        self.assertIn("MQTT-Server", html)
+        self.assertIn("Threshold muss zwischen 0 und 1", html)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_test_action_does_not_save(self):
+        before = self.config_path.read_text(encoding="utf-8")
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "test",
+                "frigate_url": "http://127.0.0.1:9",
+                "mqtt_server": "127.0.0.1",
+                "mqtt_username": "birduser",
+                "cameras": "birdcam",
+                "object": "bird",
+                "threshold": "0.7",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Testergebnis", html)
+        self.assertIn("Frigate nicht erreichbar", html)
+        self.assertIn("MQTT-Broker 127.0.0.1:1883 nicht erreichbar", html)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_save_merges_and_keeps_password_and_layout(self):
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "save",
+                "frigate_url": "http://192.168.1.50:5000/",
+                "mqtt_server": "192.168.1.60",
+                "mqtt_auth": "on",
+                "mqtt_username": "newuser",
+                "mqtt_password": "",
+                "cameras": "birdcam, garten",
+                "object": "bird",
+                "threshold": "0.85",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Container startet jetzt neu", html)
+        cfg = self.cfg()
+        self.assertEqual(cfg["frigate"]["frigate_url"], "http://192.168.1.50:5000")
+        self.assertEqual(cfg["frigate"]["mqtt_server"], "192.168.1.60")
+        self.assertIs(cfg["frigate"]["mqtt_auth"], True)
+        self.assertEqual(cfg["frigate"]["mqtt_username"], "newuser")
+        self.assertEqual(cfg["frigate"]["mqtt_password"], "secret-pass")
+        self.assertEqual(cfg["frigate"]["camera"], ["birdcam", "garten"])
+        self.assertEqual(cfg["frigate"]["main_topic"], "frigate")
+        self.assertEqual(cfg["classification"]["model"], "model.tflite")
+        self.assertAlmostEqual(cfg["classification"]["threshold"], 0.85)
+        self.assertEqual(cfg["webui"]["port"], 7766)
+        self.assertEqual(cfg["webui"]["host"], "0.0.0.0")
+        # Layout, das der Host-Installer beim --update-Merge erwartet
+        text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn("    - 'birdcam'", text)
+        self.assertIn("    - 'garten'", text)
+        self.assertEqual((self.config_path.stat().st_mode & 0o777), 0o600)
+
+    def test_save_quotes_password_and_toggles_auth_off(self):
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "save",
+                "frigate_url": "https://frigate.local:5000",
+                "mqtt_server": "10.0.0.2",
+                "mqtt_username": "u",
+                "mqtt_password": "pa'ss",
+                "cameras": "birdcam",
+                "object": "bird",
+                "threshold": "0,5",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        cfg = self.cfg()
+        self.assertIs(cfg["frigate"]["mqtt_auth"], False)
+        self.assertEqual(cfg["frigate"]["mqtt_password"], "pa'ss")
+        self.assertAlmostEqual(cfg["classification"]["threshold"], 0.5)
+        self.assertIn("mqtt_password: 'pa''ss'", self.config_path.read_text(encoding="utf-8"))
+
+    def test_saved_flag_banner(self):
+        resp = self.client.get("/settings?saved=1")
+        html = resp.get_data(as_text=True)
+        self.assertIn("Einstellungen gespeichert und neu gestartet", html)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

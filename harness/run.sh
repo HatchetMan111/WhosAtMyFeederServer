@@ -370,6 +370,16 @@ exit 0
 STUB
         chmod +x "$outfile"
         exit 0 ;;
+    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/settings_routes.py)
+        [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
+        [[ -n "$outfile" ]] || { echo "curl mock: settings_routes ohne -o" >&2; exit 1; }
+        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/settings_routes.py" "$outfile"
+        exit 0 ;;
+    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/templates/settings.html)
+        [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
+        [[ -n "$outfile" ]] || { echo "curl mock: settings.html ohne -o" >&2; exit 1; }
+        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/templates/settings.html" "$outfile"
+        exit 0 ;;
 esac
 
 # Health-/HTTP-Checks (Web-UI; 2xx/3xx zählen beide als "antwortet")
@@ -403,19 +413,25 @@ FROM python:3.8
 RUN apt-get update && apt-get install ffmpeg libsm6 libxext6  -y
 COPY requirements.txt .
 RUN pip install -r requirements.txt
-COPY model.tflite birdnames.db speciesid.py webui.py queries.py ./
+COPY model.tflite .
+COPY birdnames.db .
+COPY speciesid.py .
+COPY webui.py .
+COPY queries.py .
 COPY templates/ ./templates/
 COPY static/ ./static/
+
 CMD python ./speciesid.py
 DF
     printf 'Flask==2.3.2\n' > "$dir/requirements.txt"
     printf '# mock speciesid\n' > "$dir/speciesid.py"
-    printf '# mock webui\n' > "$dir/webui.py"
+    printf 'from flask import Flask\n\napp = Flask(__name__)\n\n@app.route("/")\ndef index():\n    return "ok"\n' > "$dir/webui.py"
     printf '# mock queries\n' > "$dir/queries.py"
     printf 'mock model\n' > "$dir/model.tflite"
     printf 'mock birdnames\n' > "$dir/birdnames.db"
     printf 'frigate:\n  frigate_url: http://192.168.1.75:5000\n' > "$dir/config/config.yml"
-    touch "$dir/templates/base.html" "$dir/static/css/styles.css" "$dir/static/images/1x1.png"
+    printf '<ul class="navbar-nav me-auto mb-2 mb-lg-0">\n\n</ul>\n' > "$dir/templates/base.html"
+    touch "$dir/static/css/styles.css" "$dir/static/images/1x1.png"
 }
 cmd="${1:-}"; shift || true
 case "$cmd" in
@@ -787,6 +803,8 @@ assert_docker 1 "build"
 assert_docker 1 "up -d --force-recreate"
 assert_out "Upstream-Quelle bereit (${VER})"
 assert_out "Dockerfile: libgl1 + libglib2.0-0 ergänzt"
+assert_out "Einstellungen-UI eingebaut (/settings)"
+assert_out "Einstellungen: http://$CT_IP:7766/settings"
 assert_out "App-Image whosatmyfeeder:${VER} gebaut"
 assert_out "Service whosatmyfeeder läuft (systemctl is-active)"
 assert_out "Compose-Service läuft (whosatmyfeeder running)"
@@ -835,6 +853,27 @@ else fail "config.yml chmod 600 (ist $cfg_mode)"; fi
 t "Dockerfile-Patch: OpenCV-Laufzeit libgl1 + libglib2.0-0 ergänzt (idempotent)"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
 assert_no_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "libgl1 libglib2.0-0 libgl1"
+
+t "Settings-UI: Dateien, Blueprint-Registrierung, Nav-Link, Dockerfile-COPY"
+SRC_DIR_T="$MK/opt/whosatmyfeeder/src"
+assert_file "$SRC_DIR_T/settings_routes.py"
+assert_file "$SRC_DIR_T/templates/settings.html"
+assert_fcontains "$SRC_DIR_T/settings_routes.py" '@settings_bp.route("/settings"'
+assert_fcontains "$SRC_DIR_T/settings_routes.py" "WAMF_DISABLE_RESTART"
+assert_fcontains "$SRC_DIR_T/templates/settings.html" "Speichern &amp; Neu starten"
+assert_fcontains "$SRC_DIR_T/templates/settings.html" "Verbindungen testen"
+assert_fcontains "$SRC_DIR_T/webui.py" "from settings_routes import settings_bp"
+assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(settings_bp)"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('settings.settings')"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "⚙️ Einstellungen"
+assert_fcontains "$SRC_DIR_T/Dockerfile" "COPY settings_routes.py ."
+# Idempotenz: genau eine Registrierung
+reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$SRC_DIR_T/webui.py" || true)
+if [[ "$reg_count" == "1" ]]; then pass "Blueprint genau 1× registriert"
+else fail "Blueprint $reg_count× registriert (erwartet 1)"; fi
+div_count=$(/bin/grep -c "settings.settings" "$SRC_DIR_T/templates/base.html" || true)
+if [[ "$div_count" == "1" ]]; then pass "Nav-Link genau 1× eingebaut"
+else fail "Nav-Link $div_count× eingebaut (erwartet 1)"; fi
 
 t "systemd-Unit: Restart=always + Compose-Start"
 assert_file "$UNIT_PATH"
@@ -1000,6 +1039,13 @@ assert_out "Template-Architektur passt nicht zum Host"
 assert_out "Aufräumen: pct destroy 200 --purge"
 assert_out "--force"
 
+t "Install: Settings-UI-Download schlägt fehl → die()"
+reset_state
+touch "$HS/ui_fetch_fail"
+ec=$(run_installer); assert_exit 1 "$ec"
+assert_out "Settings-UI konnte nicht geladen werden"
+assert_out "In-Container-Setup fehlgeschlagen"
+
 t "Install: git clone schlägt fehl → Fehlerkette"
 reset_state
 touch "$HS/git_clone_fail"
@@ -1036,6 +1082,11 @@ assert_fcontains "$CFG_PATH" "threshold: 0.75"
 assert_out "Update abgeschlossen – Config und Daten (SQLite-DB) blieben erhalten."
 assert_out "Bestehende Config wurde übernommen"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY settings_routes.py ."
+assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(settings_bp)"
+upd_reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$upd_reg_count" == "1" ]]; then pass "Update: Blueprint bleibt genau 1× registriert"
+else fail "Update: Blueprint $upd_reg_count× registriert"; fi
 
 t "--update --frigate-url: nur URL ändern, Rest der Config bleibt"
 seed_ct

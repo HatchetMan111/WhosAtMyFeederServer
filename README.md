@@ -58,6 +58,10 @@ Das Script:
 Am Ende bekommst du die URLs:
 
 - **Web-UI:** `http://<LXC-IP>:7766`
+- **Einstellungen (gleiche Web-UI, integriert):** `http://<LXC-IP>:7766/settings` –
+  Frigate-URL, MQTT-Server/Auth/Zugangsdaten, Kameras, Objekt und Threshold bequem im
+  Browser bearbeiten, Verbindungen testen und mit automatischem Container-Neustart
+  speichern (siehe unten).
 - **Config:** `/opt/whosatmyfeeder/config/config.yml` (im Container)
 - **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container)
 
@@ -103,6 +107,31 @@ Am Ende bekommst du die URLs:
 | `--force` | bestehenden CT löschen und neu anlegen | – |
 | `--yes` / `-y`, `--non-interactive` | Prompts/Rückfragen überspringen | interaktiv bei TTY |
 | `--update` / `--uninstall` / `--status` / `--debug` | Modi | Install |
+
+## Einstellungen direkt in der Web-UI (`/settings`)
+
+Der Installer erweitert die bestehende Flutter-/Flask-Web-UI um einen
+**⚙️ Einstellungen**-Link in der Navigation (kein zweiter Dienst/Port nötig):
+
+- **Frigate-URL**, **Kameras** (kommagetrennt), **Objekt** und **Threshold**
+- **MQTT-Broker-Host**, **Authentifizierung** (Checkbox), **Benutzername** und
+  **Passwort** (das gespeicherte Passwort wird nie angezeigt; leer lassen behält es bei)
+- **🔌 Verbindungen testen:** prüft Frigate (`/api/version`, 3 s Timeout) und den
+  MQTT-Broker (TCP Port 1883) direkt aus dem Container und zeigt grüne/rote Hinweise
+- **💾 Speichern & Neu starten:** schreibt `/opt/whosatmyfeeder/config/config.yml`
+  atomar (chmod 600, Format wie der Installer – `--update`-Merge bleibt kompatibel)
+  und startet den App-Container automatisch neu (Docker `restart: unless-stopped`,
+  ca. 5–15 s); die Seite lädt sich danach selbst neu
+- Ungültige Eingaben (URL-Schema, Kameranamen, Threshold 0–1, fehlender Benutzername
+  bei Auth) werden mit klaren Fehlermeldungen abgefangen, ohne die Config zu ändern
+- Intern bleibt der Container-Port `7766`; `main_topic`, `model` und Web-Port werden
+  beim Speichern aus der bestehenden Config übernommen
+
+Die UI-Erweiterung liegt als `ui/settings_routes.py` + `ui/templates/settings.html` im
+Repo und wird beim Install/Update in den Build-Kontext (`src/`) gelegt
+(`webui.py`-Blueprint, `base.html`-Navlink, `Dockerfile`-`COPY` – idempotent gepatcht).
+Für sehr alte Browser ohne JS zeigt die Seite nach dem Speichern einen Hinweis mit
+manueller Neu-Lade-Empfehlung.
 
 ## Config nachträglich ändern
 
@@ -236,10 +265,13 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
 ## Tests
 
 - `bash -n install/whosatmyfeeder.sh`, `shellcheck -S warning install/whosatmyfeeder.sh` – sauber
-- `bash harness/run.sh` – **249/249 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
+- `bash harness/run.sh` – **270/270 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
-  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Fehlerketten, Status,
-  Uninstall)
+  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-UI-Patches,
+  Fehlerketten, Status, Uninstall)
+- `python3 ui/test_settings_routes.py` – **6/6 Tests grün** (Flask-Testclient:
+  Formular/Passwort-Hiding, Validierung, Verbindungstest, atomisches Speichern,
+  YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität)
 - **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
   CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
   SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und
