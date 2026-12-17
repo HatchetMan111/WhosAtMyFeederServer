@@ -110,7 +110,7 @@ Am Ende bekommst du die URLs:
 
 ## Einstellungen direkt in der Web-UI (`/settings`)
 
-Der Installer erweitert die bestehende Flutter-/Flask-Web-UI um einen
+Der Installer erweitert die bestehende Flask-Web-UI um einen
 **⚙️ Einstellungen**-Link in der Navigation (kein zweiter Dienst/Port nötig):
 
 - **Frigate-URL**, **Kameras** (kommagetrennt), **Objekt** und **Threshold**
