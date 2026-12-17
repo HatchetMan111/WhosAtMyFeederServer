@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  🐦 WhosAtMyFeeder – One-Click-Installer (Proxmox VE)
-#  https://github.com/HatchetMan111/WhosAtMyFeeder-Proxmox
+#  https://github.com/HatchetMan111/WhosAtMyFeederServer
 #
 #  Erstellt einen unprivilegierten LXC-Container und installiert darin
 #  WhosAtMyFeeder (https://github.com/mmcc-xx/WhosAtMyFeeder): den Frigate-
@@ -22,7 +22,7 @@
 #  Kameras, Objekt und Threshold fragt der Installer ab (oder per Option).
 #
 #  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)"
+#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"
 #
 #  Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
 #    ... " --id 210 --ip 192.168.1.50/24 --gateway 192.168.1.1 \
@@ -95,7 +95,7 @@ LOG_FILE="/tmp/${APP_SLUG}-installer-$(date +%Y%m%d-%H%M%S).log"
 # Der fertige Einzeiler für Hinweise/Fehlerausgaben – exakt kopierbar (Optionen
 # hinter dem schließenden Anführungszeichen; der Installer erkennt sie via $0-Fallback)
 # shellcheck disable=SC2016  # Absicht: Literal, das zum Ausgeben gedacht ist
-ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)"'
+ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"'
 
 # ── Farben & Logging ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -500,7 +500,7 @@ print_help() {
     cat <<'EOF'
 🐦 WhosAtMyFeeder – Proxmox-Installer (Frigate-Vogelarten-Sidecar, mmcc-xx/WhosAtMyFeeder)
 
-Installation:   bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)"
+Installation:   bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"
 
 Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --id 210):
   --id ID            Container-ID (Default: nächste freie ab 200)

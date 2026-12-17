@@ -27,7 +27,7 @@ deutlicher Warnung).
 ## Installation (Einzeiler, auf dem Proxmox-Host als root)
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)"
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"
 ```
 
 Das Script:
@@ -129,7 +129,7 @@ unangetastet.
 ## Update
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeeder-Proxmox/main/install/whosatmyfeeder.sh)" --update
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)" --update
 ```
 
 - holt den im Installer gepinnten Upstream-Stand (oder `--version REF`), baut das Image
