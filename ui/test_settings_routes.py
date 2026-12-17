@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 from flask import Flask
@@ -64,6 +65,10 @@ class SettingsUiTest(unittest.TestCase):
         spec.loader.exec_module(self.mod)
         self.config_path = root / "config" / "config.yml"
 
+        # Kein echtes Netz in den Tests: standardmäßig "Frigate nicht erreichbar"
+        self.mod.requests = mock.Mock()
+        self.mod.requests.get = mock.Mock(side_effect=Exception("Connection refused"))
+
         app = Flask(__name__, template_folder=str(root / "templates"))
         app.register_blueprint(self.mod.settings_bp)
         app.add_url_rule("/", "index", lambda: "ok")
@@ -86,6 +91,112 @@ class SettingsUiTest(unittest.TestCase):
         self.assertNotIn("secret-pass", html)
         self.assertIn("Speichern &amp; Neu starten", html)
         self.assertIn("Verbindungen testen", html)
+        # Frigate nicht erreichbar → manuelles Kamera-Feld + Hinweis
+        self.assertIn("Frigate nicht erreichbar", html)
+        self.assertIn('name="cameras"', html)
+        self.assertNotIn('name="camera_options"', html)
+
+    @staticmethod
+    def _resp(payload, status=200):
+        r = mock.Mock()
+        r.status_code = status
+        r.json.return_value = payload
+        return r
+
+    def test_get_fetches_cameras_and_renders_checkboxes(self):
+        self.mod.requests.get = mock.Mock(
+            return_value=self._resp({"cameras": {"birdcam": {}, "garden": {}, "einfahrt": {}}})
+        )
+        resp = self.client.get("/settings")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn('name="camera_options"', html)
+        self.assertIn('value="birdcam"', html)
+        self.assertIn('value="garden"', html)
+        self.assertIn('value="einfahrt"', html)
+        self.assertIn("3 Kamera(s)", html)
+        self.assertIn("nur diese werden verarbeitet", html)
+        self.assertIn("alle anderen Frigate-Kameras bleiben unberührt", html)
+        # Konfigurierte Kameras sind vorausgewählt, neue nicht
+        self.assertRegex(html, r'value="birdcam"\s+checked')
+        self.assertRegex(html, r'value="garden"\s+checked')
+        self.assertNotRegex(html, r'value="einfahrt"\s+checked')
+        args, _kwargs = self.mod.requests.get.call_args
+        self.assertEqual(args[0], "http://10.120.9.9:5000/api/config")
+
+    def test_get_falls_back_to_stats_endpoint(self):
+        def fake_get(url, timeout=0):
+            if url.endswith("/api/config"):
+                return self._resp({}, status=404)
+            return self._resp({"cameras": ["birdcam", "garden"]})
+        self.mod.requests.get = mock.Mock(side_effect=fake_get)
+        html = self.client.get("/settings").get_data(as_text=True)
+        self.assertIn('name="camera_options"', html)
+        self.assertIn('value="birdcam"', html)
+        self.assertIn('value="garden"', html)
+
+    def test_load_cameras_button_uses_submitted_url(self):
+        self.mod.requests.get = mock.Mock(
+            return_value=self._resp({"cameras": {"vogelhaus": {}, "hof": {}}})
+        )
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "load_cameras",
+                "frigate_url": "http://192.168.1.99:5000",
+                "mqtt_server": "192.168.1.60",
+                "mqtt_username": "birduser",
+                "cameras": "vogelhaus",
+                "object": "bird",
+                "threshold": "0.7",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("2 Kamera(s)", html)
+        self.assertRegex(html, r'value="vogelhaus"\s+checked')
+        self.assertIn('value="hof"', html)
+        args, _kwargs = self.mod.requests.get.call_args
+        self.assertEqual(args[0], "http://192.168.1.99:5000/api/config")
+        # Konfiguration wurde nicht verändert
+        self.assertEqual(self.cfg()["frigate"]["frigate_url"], "http://10.120.9.9:5000")
+
+    def test_load_cameras_failure_keeps_manual_input(self):
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "load_cameras",
+                "frigate_url": "http://10.0.0.99:5000",
+                "mqtt_server": "10.0.0.2",
+                "cameras": "birdcam",
+                "object": "bird",
+                "threshold": "0.7",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Frigate nicht erreichbar", html)
+        self.assertIn('name="cameras"', html)
+        self.assertNotIn('name="camera_options"', html)
+
+    def test_save_with_checkbox_selection(self):
+        resp = self.client.post(
+            "/settings",
+            data={
+                "action": "save",
+                "frigate_url": "http://192.168.1.50:5000",
+                "mqtt_server": "192.168.1.60",
+                "mqtt_username": "birduser",
+                "cameras": ["vogelhaus", "garten"],
+                "camera_options": "vogelhaus,garten,hof",
+                "object": "bird",
+                "threshold": "0.7",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        cfg = self.cfg()
+        self.assertEqual(cfg["frigate"]["camera"], ["vogelhaus", "garten"])
+        self.assertNotIn("hof", cfg["frigate"]["camera"])
 
     def test_validation_errors_keep_config(self):
         before = self.config_path.read_text(encoding="utf-8")

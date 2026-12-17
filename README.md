@@ -20,6 +20,14 @@ Frigate).
 4. Bei HAOS-Frigate: Port `5000` im Frigate-Add-on explizit exponieren
    (Configuration → Network → Web Interface `5000`).
 
+**Nur die Vogelhaus-/Futterstellen-Kamera(n):** WhosAtMyFeeder ist ein Sidecar für
+genau diesen einen Stream (z. B. per RTSP in Frigate eingebunden) – **nicht** für alle
+Frigate-Kameras. In der Config steht unter `frigate.camera` nur die Liste der
+Kameras, die ausgewertet werden; Events aller anderen Frigate-Kameras werden ignoriert
+(`after_data['camera'] in config['frigate']['camera']` im Upstream-Code). Frigate
+selbst kann weiterhin beliebig viele Kameras überwachen. Die Settings-UI holt die
+Kameranamen direkt aus Frigate und zeigt sie als Auswahl an (siehe unten).
+
 Der Installer fragt Frigate-URL, MQTT-Server, MQTT-Auth, Kameras, Objekt und Threshold
 interaktiv ab. Ohne Angaben landen die Upstream-Beispielwerte in der Config (mit
 deutlicher Warnung).
@@ -113,7 +121,13 @@ Am Ende bekommst du die URLs:
 Der Installer erweitert die bestehende Flask-Web-UI um einen
 **⚙️ Einstellungen**-Link in der Navigation (kein zweiter Dienst/Port nötig):
 
-- **Frigate-URL**, **Kameras** (kommagetrennt), **Objekt** und **Threshold**
+- **Kameras auswählen (nur die Vogelhaus-Kamera!):** Die Settings-UI fragt Frigate
+  (`/api/config`, Fallback `/api/stats`) nach den vorhandenen Kameranamen und zeigt
+  **Checkboxen** – nur angehakte Kameras landen in `frigate.camera`, alle anderen
+  Frigate-Kameras bleiben unberührt. Über **📷 Kameras laden** lässt sich die Liste
+  mit der eingegebenen Frigate-URL neu abrufen; ist Frigate nicht erreichbar, gibt
+  es ein manuelles Komma-Feld als Fallback
+- **Frigate-URL**, **Objekt** und **Threshold**
 - **MQTT-Broker-Host**, **Authentifizierung** (Checkbox), **Benutzername** und
   **Passwort** (das gespeicherte Passwort wird nie angezeigt; leer lassen behält es bei)
 - **🔌 Verbindungen testen:** prüft Frigate (`/api/version`, 3 s Timeout) und den
@@ -269,9 +283,11 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
   Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-UI-Patches,
   Fehlerketten, Status, Uninstall)
-- `python3 ui/test_settings_routes.py` – **6/6 Tests grün** (Flask-Testclient:
+- `python3 ui/test_settings_routes.py` – **11/11 Tests grün** (Flask-Testclient:
   Formular/Passwort-Hiding, Validierung, Verbindungstest, atomisches Speichern,
-  YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität)
+  YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität, Frigate-
+  Kamera-Abruf `/api/config` + `/api/stats`-Fallback, Checkbox-Mehrfachauswahl,
+  „Kameras laden“-Button, manueller Fallback bei nicht erreichbarem Frigate)
 - **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
   CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
   SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und

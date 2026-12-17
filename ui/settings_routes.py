@@ -3,6 +3,12 @@
 Adds /settings to the existing Flask app: edit Frigate URL, MQTT broker/auth,
 cameras, object and classification threshold, test connectivity, save the YAML
 config and restart the app container automatically (Docker restart policy).
+
+Camera picker: WhosAtMyFeeder is a sidecar meant for the birdhouse/feeder
+camera(s). It only processes events from cameras listed in config.yml; all other
+Frigate cameras are ignored. The settings page fetches the camera names from the
+Frigate API (/api/config, fallback /api/stats) and shows checkboxes, with a
+manual comma-separated fallback when Frigate is not reachable.
 """
 
 import os
@@ -59,6 +65,21 @@ def _cameras_from_config(frigate):
     return [str(c).strip() for c in cams if str(c).strip()]
 
 
+def _split_cameras_text(text):
+    return [c.strip() for c in str(text or "").split(",") if c.strip()]
+
+
+def _parse_cameras_form(form):
+    """Collect camera names from checkboxes (multi-value) or manual text input."""
+    out = []
+    for item in form.getlist("cameras"):
+        for part in str(item or "").split(","):
+            part = part.strip()
+            if part and part not in out:
+                out.append(part)
+    return out
+
+
 def _display_values(cfg):
     frigate = cfg.get("frigate") or {}
     classification = cfg.get("classification") or {}
@@ -88,10 +109,9 @@ def _validate(form, cfg):
     if not mqtt_server or not re.match(r"^[A-Za-z0-9_.:-]+$", mqtt_server):
         errors.append("MQTT-Server: gültiger Hostname oder IP (z. B. 192.168.1.75) erforderlich.")
 
-    raw_cams = form.get("cameras") or ""
-    cams = [c.strip() for c in raw_cams.split(",") if c.strip()]
+    cams = _parse_cameras_form(form)
     if not cams:
-        errors.append("Mindestens eine Frigate-Kamera angeben (kommagetrennt).")
+        errors.append("Mindestens eine Frigate-Kamera auswählen/angeben.")
     for cam in cams:
         if not re.match(r"^[A-Za-z0-9_.-]+$", cam):
             errors.append(
@@ -176,6 +196,55 @@ def _write_config(new_values, cfg):
     os.replace(tmp_path, CONFIG_PATH)
 
 
+def _extract_camera_names(data):
+    cams = data.get("cameras") if isinstance(data, dict) else None
+    if isinstance(cams, dict):
+        return sorted(str(k) for k in cams.keys())
+    if isinstance(cams, list):
+        names = []
+        for item in cams:
+            if isinstance(item, str) and item.strip():
+                names.append(item.strip())
+            elif isinstance(item, dict) and item.get("name"):
+                names.append(str(item["name"]).strip())
+        return sorted(set(n for n in names if n))
+    return []
+
+
+def _fetch_frigate_cameras(frigate_url, timeout=2.0):
+    """Ask Frigate for its camera names. Returns (cams, error_message)."""
+    if requests is None:
+        return None, "Python-Paket 'requests' ist nicht verfügbar."
+    base = (frigate_url or "").strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None, "Bitte zuerst eine gültige Frigate-URL angeben."
+    last_err = "Frigate liefert keine Kameraliste."
+    for path in ("/api/config", "/api/stats"):
+        try:
+            resp = requests.get(base + path, timeout=timeout)
+        except Exception as exc:
+            return None, "Frigate nicht erreichbar (%s): %s" % (base, exc)
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except Exception:
+                data = {}
+            cams = _extract_camera_names(data)
+            if cams:
+                return cams, None
+            last_err = "Frigate antwortet, liefert aber keine Kameraliste."
+        elif resp.status_code in (401, 403):
+            return (
+                None,
+                "Frigate-API antwortet HTTP %s (Authentifizierung aktiv?) – Kameras bitte manuell eintragen."
+                % resp.status_code,
+            )
+        else:
+            last_err = "Frigate-API antwortet HTTP %s (%s)." % (resp.status_code, path)
+    return None, last_err
+
+
 def _test_connections(values):
     results = []
 
@@ -242,7 +311,7 @@ def _form_values(form):
         "mqtt_server": (form.get("mqtt_server") or "").strip(),
         "mqtt_auth": _as_bool(form.get("mqtt_auth")),
         "mqtt_username": (form.get("mqtt_username") or "").strip(),
-        "cameras": (form.get("cameras") or "").strip(),
+        "cameras": ", ".join(_parse_cameras_form(form)),
         "object": (form.get("object") or "").strip(),
         "threshold": (form.get("threshold") or "").strip(),
     }
@@ -256,23 +325,60 @@ def settings():
     results = []
     saved = request.args.get("saved") == "1"
     restarting = False
+    available_cameras = None
+    camera_fetch_msg = None
 
     if request.method == "POST":
         action = request.form.get("action", "save")
-        errors, parsed = _validate(request.form, cfg)
         values = _form_values(request.form)
-        if not errors:
-            if action == "test":
-                results = _test_connections(parsed)
+        selected = _parse_cameras_form(request.form)
+        if action == "load_cameras":
+            url = values["frigate_url"].rstrip("/")
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                errors.append(
+                    "Frigate-URL muss mit http:// oder https:// beginnen und einen Host enthalten."
+                )
             else:
-                try:
-                    _write_config(parsed, cfg)
-                except Exception as exc:
-                    errors.append("Config konnte nicht geschrieben werden: %s" % exc)
+                cams, fetch_err = _fetch_frigate_cameras(url, timeout=3.0)
+                if fetch_err:
+                    camera_fetch_msg = fetch_err
                 else:
-                    _restart_soon()
-                    saved = False
-                    restarting = True
+                    available_cameras = list(cams)
+                    for cam in selected:
+                        if cam not in available_cameras:
+                            available_cameras.append(cam)
+        else:
+            errors, parsed_values = _validate(request.form, cfg)
+            if not errors:
+                if action == "test":
+                    results = _test_connections(parsed_values)
+                else:
+                    try:
+                        _write_config(parsed_values, cfg)
+                    except Exception as exc:
+                        errors.append("Config konnte nicht geschrieben werden: %s" % exc)
+                    else:
+                        _restart_soon()
+                        saved = False
+                        restarting = True
+            # Checkbox-Auswahl beim Re-Render erhalten (hidden camera_options)
+            opts_text = request.form.get("camera_options") or ""
+            if opts_text.strip() and not restarting:
+                opts = _split_cameras_text(opts_text)
+                for cam in selected:
+                    if cam not in opts:
+                        opts.append(cam)
+                available_cameras = opts
+    else:
+        cams, fetch_err = _fetch_frigate_cameras(values["frigate_url"], timeout=1.5)
+        if cams:
+            available_cameras = list(cams)
+            for cam in _split_cameras_text(values["cameras"]):
+                if cam not in available_cameras:
+                    available_cameras.append(cam)
+        else:
+            camera_fetch_msg = fetch_err
 
     frigate = cfg.get("frigate") or {}
     classification = cfg.get("classification") or {}
@@ -280,6 +386,9 @@ def settings():
     return render_template(
         "settings.html",
         values=values,
+        selected_cameras=_split_cameras_text(values["cameras"]),
+        available_cameras=available_cameras,
+        camera_fetch_msg=camera_fetch_msg,
         errors=errors,
         results=results,
         saved=saved,

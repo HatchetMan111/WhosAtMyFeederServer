@@ -10,7 +10,9 @@ Einstellungen
   <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('index') }}">← Dashboard</a>
 </div>
 <p class="text-muted">
-  Frigate- und MQTT-Verbindung für WhosAtMyFeeder. Nach dem Speichern startet der
+  WhosAtMyFeeder ist als Sidecar für deine <strong>Vogelhaus-/Futterstellen-Kamera</strong>
+  gedacht: Es werden nur die hier ausgewählten Frigate-Kameras auf Vogel-Events geprüft –
+  alle anderen Frigate-Kameras bleiben unberührt. Nach dem Speichern startet der
   App-Container automatisch neu (ca. 5–15&nbsp;Sekunden), damit MQTT-Client und
   Frigate-URL die neuen Werte laden.
 </p>
@@ -55,16 +57,53 @@ Einstellungen
     <h5 class="card-title">🐦 Frigate</h5>
     <div class="mb-3">
       <label class="form-label" for="frigate_url">Frigate-URL</label>
-      <input class="form-control" id="frigate_url" name="frigate_url" type="url" required
-             value="{{ values.frigate_url }}" placeholder="http://192.168.1.75:5000">
-      <div class="form-text">Vom Container aus erreichbar, inklusive Port (üblich: 5000).</div>
+      <div class="input-group">
+        <input class="form-control" id="frigate_url" name="frigate_url" type="url" required
+               value="{{ values.frigate_url }}" placeholder="http://192.168.1.75:5000">
+        <button type="submit" name="action" value="load_cameras" class="btn btn-outline-secondary">
+          📷 Kameras laden
+        </button>
+      </div>
+      <div class="form-text">Vom Container aus erreichbar, inklusive Port (üblich: 5000). „Kameras laden“ fragt die Kameranamen direkt bei Frigate ab.</div>
     </div>
+
     <div class="mb-3">
-      <label class="form-label" for="cameras">Kameras</label>
+      <label class="form-label" for="cameras">Kameras <span class="text-muted">(nur diese werden verarbeitet)</span></label>
+      {% if available_cameras %}
+      <input type="hidden" name="camera_options" value="{{ available_cameras|join(',') }}">
+      <div class="border rounded p-2 bg-light">
+        {% for cam in available_cameras %}
+        <div class="form-check form-check-inline me-3">
+          <input class="form-check-input" type="checkbox" name="cameras" id="cam_{{ loop.index }}"
+                 value="{{ cam }}" {% if cam in selected_cameras %}checked{% endif %}>
+          <label class="form-check-label" for="cam_{{ loop.index }}">{{ cam }}</label>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="form-text">
+        Von Frigate geliefert ({{ available_cameras|length }} Kamera(s)) – wähle die Vogelhaus-/Futterstellen-Kamera(s) aus.
+        Alle anderen Kameras werden ignoriert. Kamera neu angelegt? „Kameras laden“ erneut klicken.
+      </div>
+      {% else %}
       <input class="form-control" id="cameras" name="cameras" required
-             value="{{ values.cameras }}" placeholder="birdcam, garten">
-      <div class="form-text">Frigate-Kameranamen, kommagetrennt. Diese Kameras werden auf Vogel-Events geprüft.</div>
+             value="{{ values.cameras }}" placeholder="birdcam">
+      <div class="form-text">
+        Kamera in Frigate nicht erreichbar? Kameranamen kommagetrennt manuell eintragen (z. B. <code>birdcam</code>
+        oder <code>birdcam, garten</code>) – nur die eingetragenen Kameras werden verarbeitet.
+      </div>
+      {% if camera_fetch_msg %}
+      <div class="alert alert-warning py-2 mt-2 mb-0" role="alert">
+        ⚠ {{ camera_fetch_msg }}
+      </div>
+      {% endif %}
+      {% endif %}
+      {% if available_cameras and camera_fetch_msg %}
+      <div class="alert alert-warning py-2 mt-2 mb-0" role="alert">
+        ⚠ {{ camera_fetch_msg }}
+      </div>
+      {% endif %}
     </div>
+
     <div class="row">
       <div class="col-md-6 mb-3">
         <label class="form-label" for="object">Objekt</label>
@@ -120,7 +159,7 @@ Einstellungen
 <p class="text-muted small mt-3">
   Config-Datei im Container: <code>{{ config_path }}</code>.
   Änderungen lassen sich auch per Installer-Flags setzen
-  (<code>--update --frigate-url … --mqtt-server …</code>).
+  (<code>--update --frigate-url … --mqtt-server … --cameras …</code>).
 </p>
 
 {% if restarting %}
