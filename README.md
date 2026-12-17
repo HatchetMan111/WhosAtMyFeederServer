@@ -240,8 +240,14 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
   Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Fehlerketten, Status,
   Uninstall)
-- Live-Lauf auf einem Proxmox-VE-Host steht noch aus (keine PVE-Umgebung im
-  Build-Kontext) – `--update`- und Reboot-Test danach auf dem Host prüfen.
+- **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
+  CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
+  SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und
+  `--update --threshold 0.8` (Config-Merge) grün; `pct reboot 203` → Service nach 8 s
+  wieder aktiv, UI 200, `onboot: 1`. Der Build (Docker-Image aus `python:3.8` +
+  Wheels) dauert auf dem Host ca. 17 min (erster Export/Unpack via containerd-
+  Snapshotter), danach sind 10 GB Disk ausreichend (≈4 GB frei). MQTT-Warnung im
+  Test war erwartet (kein Broker unter der Test-IP).
 
 ## Lizenz
 
