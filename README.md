@@ -301,6 +301,12 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   Config-Änderung; „Speichern & Neu starten“ schreibt `config.yml` atomar (600),
   erhält das Passwort, startet den Container neu (`RestartCount` 0→1, systemd aktiv,
   UI wieder 200) und zeigt das `saved=1`-Banner; `/settings` nach Reboot wieder 200.
+  **Kamera-Auswahl live getestet** (Mock-Frigate mit `vogelhaus`, `garten`, `einfahrt`):
+  „Kameras laden“ zeigt Checkboxen (konfigurierte Kamera vorausgewählt, neue ergänzt),
+  Auswahl nur `vogelhaus` + Speichern → `config.yml` enthält ausschließlich
+  `- 'vogelhaus'` (andere Frigate-Kameras bleiben unberührt), Auto-Restart grün;
+  „Verbindungen testen“ meldet Frigate HTTP 200 / MQTT nicht erreichbar korrekt;
+  ohne erreichbares Frigate erscheint das manuelle Komma-Eingabefeld mit Hinweis.
 
 ## Lizenz
 
