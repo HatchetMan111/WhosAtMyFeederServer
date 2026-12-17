@@ -279,7 +279,12 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   wieder aktiv, UI 200, `onboot: 1`. Der Build (Docker-Image aus `python:3.8` +
   Wheels) dauert auf dem Host ca. 17 min (erster Export/Unpack via containerd-
   Snapshotter), danach sind 10 GB Disk ausreichend (≈4 GB frei). MQTT-Warnung im
-  Test war erwartet (kein Broker unter der Test-IP).
+  Test war erwartet (kein Broker unter der Test-IP). **Settings-UI live getestet:**
+  `/settings` HTTP 200 + Nav-Link im Dashboard; Validierungsfehler und
+  Verbindungstest (Frigate/MQTT nicht erreichbar) zeigen korrekte Meldungen ohne
+  Config-Änderung; „Speichern & Neu starten“ schreibt `config.yml` atomar (600),
+  erhält das Passwort, startet den Container neu (`RestartCount` 0→1, systemd aktiv,
+  UI wieder 200) und zeigt das `saved=1`-Banner; `/settings` nach Reboot wieder 200.
 
 ## Lizenz
 
