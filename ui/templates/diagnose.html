@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+
+{% block title %}
+Diagnose
+{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mt-3 mb-2 flex-wrap gap-2">
+  <h2 class="mb-0">🩺 Diagnose &amp; Einrichtung</h2>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('index') }}">← Dashboard</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gallery.gallery') }}">🖼️ Galerie</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('settings.settings') }}">⚙️ Einstellungen</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('backup.backup_page') }}">💾 Backup</a>
+  </div>
+</div>
+<p class="text-muted">
+  Prüft die Verbindungen zu Frigate und MQTT, schneidet Live-Events mit und zeigt,
+  ob sie von WhosAtMyFeeder verarbeitet würden. Außerdem siehst du den letzten
+  Worker-Lauf, das lokale Archiv und die letzten Benachrichtigungen.
+</p>
+
+{% if warnings %}
+<div class="mb-3">
+  {% for level, message in warnings %}
+  <div class="alert alert-{{ 'warning' if level == 'warn' else 'info' }} py-2 mb-2" role="alert">
+    {{ '⚠' if level == 'warn' else 'ℹ' }} {{ message }}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title mb-3">🔎 Schnellaktionen</h5>
+    <div class="d-flex gap-2 flex-wrap">
+      <form method="post" action="{{ url_for('diag.diagnose') }}">
+        <button type="submit" name="action" value="check" class="btn btn-primary">✅ Systemschnellcheck</button>
+      </form>
+      <form method="post" action="{{ url_for('diag.diagnose') }}">
+        <button type="submit" name="action" value="sniff" class="btn btn-outline-primary">📡 MQTT-Events mitschneiden (5 s)</button>
+      </form>
+      <form method="post" action="{{ url_for('diag.diagnose') }}">
+        <button type="submit" name="action" value="frigate_events" class="btn btn-outline-secondary">🎬 Letzte Frigate-Events holen</button>
+      </form>
+    </div>
+    <div class="form-text mt-2">
+      „Systemschnellcheck“ prüft Frigate-API, Kameranamen, MQTT-TCP, Archiv und Datenbank.
+      Der MQTT-Mitschnitt lauscht 5 Sekunden auf <code>&lt;main_topic&gt;/events</code> und
+      markiert, welche Events zu Kamera-/Objekt-Konfiguration passen.
+    </div>
+  </div>
+</div>
+
+{% if results %}
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">Ergebnis: Systemschnellcheck</h5>
+    {% for level, message in results %}
+    <div class="alert alert-{{ 'success' if level == 'ok' else ('warning' if level == 'warn' else 'danger') }} py-2 mb-2" role="alert">
+      {{ '✔' if level == 'ok' else ('⚠' if level == 'warn' else '✘') }} {{ message }}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if sniff %}
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">📡 MQTT-Mitschnitt</h5>
+    {% if sniff.error %}
+    <div class="alert alert-danger py-2 mb-0" role="alert">✘ {{ sniff.error }}</div>
+    {% else %}
+    <p class="text-muted small mb-2">
+      Lauschte {{ sniff.duration }} s auf <code>{{ sniff.topic }}</code> (Broker {{ sniff.host }}):
+      <strong>{{ sniff.count }}</strong> Nachricht(en), davon <strong>{{ sniff.accepted }}</strong> für die Verarbeitung passend.
+    </p>
+    {% if sniff.messages %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Zeit</th><th>Typ</th><th>Kamera</th><th>Objekt</th><th>Event-ID</th><th>Score</th><th>Auswertung</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for msg in sniff.messages %}
+          <tr>
+            <td class="small">{{ msg.start_time or '–' }}</td>
+            <td class="small">{{ msg.type or '–' }}</td>
+            <td>{{ msg.camera or '–' }}</td>
+            <td>{{ msg.label or '–' }}</td>
+            <td class="small"><code>{{ msg.frigate_event or '–' }}</code></td>
+            <td>{{ '%.2f'|format(msg.score) }}</td>
+            <td>
+              {% if msg.accepted %}
+              <span class="badge bg-success">wird verarbeitet</span>
+              {% else %}
+              <span class="badge bg-secondary">ignoriert</span>
+              <div class="small text-muted">{{ msg.reason }}</div>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="alert alert-warning py-2 mb-0" role="alert">
+      ⚠ Keine MQTT-Events empfangen. Prüfe: Läuft Frigate? Ist MQTT in Frigate aktiv?
+      Ist der Broker <code>{{ sniff.host }}:1883</code> erreichbar? Sendet die Vogelhaus-Kamera
+      gerade <code>bird</code>-Events?
+    </div>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% if frigate_error %}
+<div class="alert alert-warning" role="alert">⚠ {{ frigate_error }}</div>
+{% endif %}
+
+{% if frigate_events is not none %}
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">🎬 Letzte Frigate-Events</h5>
+    {% if frigate_events %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr><th>Vorschau</th><th>Zeit</th><th>Kamera</th><th>Objekt</th><th>Score</th><th>Event-ID</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {% for ev in frigate_events %}
+          <tr>
+            <td>
+              <img src="{{ url_for('frigate_thumbnail', frigate_event=ev.id) }}"
+                   alt="Vorschau {{ ev.id }}" width="80" height="auto" class="thumbnail"
+                   onload="checkTransparentImage(this)"
+                   onclick="showSnapshot('{{ url_for('frigate_snapshot', frigate_event=ev.id) }}', '{{ url_for('frigate_clip', frigate_event=ev.id) }}')">
+            </td>
+            <td class="small">{{ ev.start_time }}</td>
+            <td>{{ ev.camera }}</td>
+            <td>{{ ev.label }}</td>
+            <td>{{ '%.2f'|format(ev.score) }}</td>
+            <td class="small"><code>{{ ev.id }}</code></td>
+            <td>
+              {% if ev.accepted %}
+              <span class="badge bg-success">passt</span>
+              {% else %}
+              <span class="badge bg-secondary">passt nicht</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% include 'modals_and_scripts.html' %}
+    {% else %}
+    <p class="text-muted mb-0">Frigate meldet aktuell keine Events.</p>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-6">
+    <div class="card shadow-sm h-100">
+      <div class="card-body">
+        <h5 class="card-title">⚙️ Konfiguration (ohne Passwörter/Tokens)</h5>
+        <table class="table table-sm mb-0">
+          <tbody>
+            {% for label, value in summary %}
+            <tr>
+              <th class="text-muted fw-normal" style="width: 45%">{{ label }}</th>
+              <td class="text-break">{{ value }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card shadow-sm h-100">
+      <div class="card-body">
+        <h5 class="card-title">🖥️ System &amp; Speicher</h5>
+        <table class="table table-sm mb-0">
+          <tbody>
+            <tr><th class="text-muted fw-normal" style="width: 45%">Erweiterungs-Version</th><td>{{ system_info.extensions_version }}</td></tr>
+            <tr><th class="text-muted fw-normal">Python</th><td>{{ system_info.python_version }}</td></tr>
+            <tr><th class="text-muted fw-normal">Container-Zeit</th><td>{{ system_info.now }}{% if system_info.tz %} ({{ system_info.tz }}){% endif %}</td></tr>
+            <tr><th class="text-muted fw-normal">Erkennungen / Arten</th><td>{{ system_info.detections_total }} / {{ system_info.species_total }}</td></tr>
+            <tr><th class="text-muted fw-normal">speciesid.db / extras.db</th><td>{{ system_info.db_size }} / {{ system_info.extras_size }}</td></tr>
+            <tr><th class="text-muted fw-normal">Archiv</th><td>{{ system_info.archive.count }} Bild(er), {{ system_info.archive_size }} / max. {{ system_info.archive.max_mb }} MB ({{ 'an' if system_info.archive.enabled else 'aus' }})</td></tr>
+            <tr><th class="text-muted fw-normal">Speicherplatz /data</th><td>{{ system_info.disk_free }} frei von {{ system_info.disk_total }}</td></tr>
+            <tr><th class="text-muted fw-normal">Datenverzeichnis</th><td><code>{{ system_info.data_dir }}</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="card shadow-sm h-100">
+      <div class="card-body">
+        <h5 class="card-title">🛠️ Letzter Worker-Lauf</h5>
+        {% if worker_status %}
+        <p class="small text-muted mb-2">Zuletzt: <strong>{{ worker_status.last_run }}</strong></p>
+        <pre class="small bg-light p-2 rounded mb-0" style="white-space: pre-wrap; word-break: break-word">{{ worker_status | tojson }}</pre>
+        {% else %}
+        <p class="text-muted mb-0">
+          Noch kein Worker-Status gespeichert. Der Worker startet mit dem Container und
+          schreibt seinen Status nach dem ersten Durchlauf (ca. 2–20 s).
+        </p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card shadow-sm h-100">
+      <div class="card-body">
+        <h5 class="card-title">🔔 Letzte Benachrichtigungen</h5>
+        {% if notify_log %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Zeit</th><th>Art</th><th>Betreff</th><th>Kanal</th><th>Status</th></tr></thead>
+            <tbody>
+              {% for item in notify_log %}
+              <tr>
+                <td class="small">{{ item.created_at }}</td>
+                <td class="small">{{ item.kind }}</td>
+                <td class="small">{{ item.subject }}</td>
+                <td class="small">{{ item.channel }}</td>
+                <td>
+                  {% if item.success %}
+                  <span class="badge bg-success">ok</span>
+                  {% else %}
+                  <span class="badge bg-danger">Fehler</span>
+                  <div class="small text-muted">{{ item.error }}</div>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <p class="text-muted mb-0">Noch keine Benachrichtigungen versendet.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

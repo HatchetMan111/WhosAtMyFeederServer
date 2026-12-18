@@ -832,6 +832,8 @@ assert_out "Statistik, Archiv, Benachrichtigungen, deutsche Namen & HA-Discovery
 assert_out "Einstellungen: http://$CT_IP:7766/settings"
 assert_out "Vogel-Galerie: http://$CT_IP:7766/gallery"
 assert_out "Statistik:     http://$CT_IP:7766/stats"
+assert_out "Diagnose:      http://$CT_IP:7766/diagnose"
+assert_out "Backup/Wartung: http://$CT_IP:7766/backup"
 assert_out "App-Image whosatmyfeeder:${VER} gebaut"
 assert_out "Service whosatmyfeeder läuft (systemctl is-active)"
 assert_out "Compose-Service läuft (whosatmyfeeder running)"
@@ -954,6 +956,38 @@ else fail "Statistik-Blueprint $sreg_count× registriert (erwartet 1)"; fi
 sdiv_count=$(/bin/grep -c "stats.stats" "$SRC_DIR_T/templates/base.html" || true)
 if [[ "$sdiv_count" == "1" ]]; then pass "Nav-Link Statistik genau 1× eingebaut"
 else fail "Nav-Link Statistik $sdiv_count× eingebaut (erwartet 1)"; fi
+assert_file "$SRC_DIR_T/wamf_diag.py"
+assert_file "$SRC_DIR_T/wamf_backup.py"
+assert_file "$SRC_DIR_T/templates/diagnose.html"
+assert_file "$SRC_DIR_T/templates/species.html"
+assert_file "$SRC_DIR_T/templates/backup.html"
+assert_fcontains "$SRC_DIR_T/templates/diagnose.html" "Systemschnellcheck"
+assert_fcontains "$SRC_DIR_T/templates/diagnose.html" "MQTT-Mitschnitt"
+assert_fcontains "$SRC_DIR_T/templates/species.html" "Verlauf:"
+assert_fcontains "$SRC_DIR_T/templates/backup.html" "Backup-ZIP herunterladen"
+assert_fcontains "$SRC_DIR_T/templates/gallery.html" "🔍 Filtern"
+assert_fcontains "$SRC_DIR_T/webui.py" "from settings_routes import settings_bp, gallery_bp, stats_bp, diag_bp, backup_bp"
+assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(diag_bp)"
+assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(backup_bp)"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('diag.diagnose')"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('backup.backup_page')"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "🩺 Diagnose"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "💾 Backup"
+for f in wamf_diag.py wamf_backup.py; do
+    assert_fcontains "$SRC_DIR_T/Dockerfile" "COPY $f ."
+done
+dreg_count=$(/bin/grep -c "app.register_blueprint(diag_bp)" "$SRC_DIR_T/webui.py" || true)
+if [[ "$dreg_count" == "1" ]]; then pass "Diagnose-Blueprint genau 1× registriert"
+else fail "Diagnose-Blueprint $dreg_count× registriert (erwartet 1)"; fi
+breg_count=$(/bin/grep -c "app.register_blueprint(backup_bp)" "$SRC_DIR_T/webui.py" || true)
+if [[ "$breg_count" == "1" ]]; then pass "Backup-Blueprint genau 1× registriert"
+else fail "Backup-Blueprint $breg_count× registriert (erwartet 1)"; fi
+ddiv_count=$(/bin/grep -c "diag.diagnose" "$SRC_DIR_T/templates/base.html" || true)
+if [[ "$ddiv_count" == "1" ]]; then pass "Nav-Link Diagnose genau 1× eingebaut"
+else fail "Nav-Link Diagnose $ddiv_count× eingebaut (erwartet 1)"; fi
+bdiv_count=$(/bin/grep -c "backup.backup_page" "$SRC_DIR_T/templates/base.html" || true)
+if [[ "$bdiv_count" == "1" ]]; then pass "Nav-Link Backup genau 1× eingebaut"
+else fail "Nav-Link Backup $bdiv_count× eingebaut (erwartet 1)"; fi
 sw_count=$(/bin/grep -c "start_worker()" "$SRC_DIR_T/speciesid.py" || true)
 if [[ "$sw_count" == "1" ]]; then pass "Worker-Start genau 1× in speciesid.py"
 else fail "Worker-Start $sw_count× in speciesid.py (erwartet 1)"; fi
@@ -1170,14 +1204,22 @@ assert_out "Bestehende Config wurde übernommen"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY settings_routes.py ."
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY wamf_worker.py ."
+assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY wamf_diag.py ."
+assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY wamf_backup.py ."
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY birdnames_de.json ."
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(settings_bp)"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(gallery_bp)"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(stats_bp)"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(diag_bp)"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(backup_bp)"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/speciesid.py" "start_worker()"
 assert_file "$MK/opt/whosatmyfeeder/src/templates/gallery.html"
 assert_file "$MK/opt/whosatmyfeeder/src/templates/stats.html"
+assert_file "$MK/opt/whosatmyfeeder/src/templates/diagnose.html"
+assert_file "$MK/opt/whosatmyfeeder/src/templates/backup.html"
 assert_file "$MK/opt/whosatmyfeeder/src/wamf_worker.py"
+assert_file "$MK/opt/whosatmyfeeder/src/wamf_diag.py"
+assert_file "$MK/opt/whosatmyfeeder/src/wamf_backup.py"
 # Migration: alte Config (ohne neue Bereiche) bekommt die neuen Blöcke angehängt
 assert_fcontains "$CFG_PATH" "ui:"
 assert_fcontains "$CFG_PATH" "archive:"
@@ -1188,8 +1230,10 @@ assert_fcontains "$CFG_PATH" "frigate_url: 'http://10.120.9.9:5000'"
 upd_reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
 upd_greg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
 upd_sreg_count=$(/bin/grep -c "app.register_blueprint(stats_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
-if [[ "$upd_reg_count" == "1" && "$upd_greg_count" == "1" && "$upd_sreg_count" == "1" ]]; then pass "Update: alle 3 Blueprints bleiben genau 1× registriert"
-else fail "Update: Blueprints settings=$upd_reg_count gallery=$upd_greg_count stats=$upd_sreg_count× registriert"; fi
+upd_dreg_count=$(/bin/grep -c "app.register_blueprint(diag_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+upd_breg_count=$(/bin/grep -c "app.register_blueprint(backup_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$upd_reg_count" == "1" && "$upd_greg_count" == "1" && "$upd_sreg_count" == "1" && "$upd_dreg_count" == "1" && "$upd_breg_count" == "1" ]]; then pass "Update: alle 5 Blueprints bleiben genau 1× registriert"
+else fail "Update: Blueprints settings=$upd_reg_count gallery=$upd_greg_count stats=$upd_sreg_count diag=$upd_dreg_count backup=$upd_breg_count× registriert"; fi
 
 t "--update zweimal: Patches/Config-Migration bleiben idempotent"
 seed_ct
@@ -1203,8 +1247,14 @@ done
 tr_count=$(/bin/grep -c "app.register_blueprint(stats_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
 sg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
 ss_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
-if [[ "$tr_count" == "1" && "$sg_count" == "1" && "$ss_count" == "1" ]]; then pass "Zweites Update: Blueprints weiter je 1×"
-else fail "Zweites Update: Blueprints settings=$ss_count gallery=$sg_count stats=$tr_count"; fi
+td_count=$(/bin/grep -c "app.register_blueprint(diag_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+tb_count=$(/bin/grep -c "app.register_blueprint(backup_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$tr_count" == "1" && "$sg_count" == "1" && "$ss_count" == "1" && "$td_count" == "1" && "$tb_count" == "1" ]]; then pass "Zweites Update: Blueprints weiter je 1×"
+else fail "Zweites Update: Blueprints settings=$ss_count gallery=$sg_count stats=$tr_count diag=$td_count backup=$tb_count"; fi
+nd_count=$(/bin/grep -c "diag.diagnose" "$MK/opt/whosatmyfeeder/src/templates/base.html" || true)
+nb_count=$(/bin/grep -c "backup.backup_page" "$MK/opt/whosatmyfeeder/src/templates/base.html" || true)
+if [[ "$nd_count" == "1" && "$nb_count" == "1" ]]; then pass "Zweites Update: Nav-Links Diagnose/Backup je 1×"
+else fail "Zweites Update: Nav-Links diag=$nd_count backup=$nb_count"; fi
 sw2_count=$(/bin/grep -c "start_worker()" "$MK/opt/whosatmyfeeder/src/speciesid.py" || true)
 if [[ "$sw2_count" == "1" ]]; then pass "Zweites Update: Worker-Start genau 1×"
 else fail "Zweites Update: Worker-Start $sw2_count×"; fi

@@ -20,6 +20,7 @@ if str(UI_DIR) not in sys.path:
 
 import wamf_archive  # noqa: E402
 import wamf_core  # noqa: E402
+import wamf_diag  # noqa: E402
 import wamf_ha  # noqa: E402
 import wamf_notify  # noqa: E402
 import wamf_worker  # noqa: E402
@@ -627,6 +628,255 @@ class FeaturesTest(unittest.TestCase):
     # ── Worker-Start ───────────────────────────────────────────────────────
     def test_worker_start_disabled_by_env(self):
         self.assertIsNone(wamf_worker.start_worker())
+
+    # ── Diagnose ───────────────────────────────────────────────────────────
+    def test_diag_summary_warnings_and_system_info(self):
+        cfg = self.write_config(ui_german=True)
+        cfg["frigate"]["frigate_url"] = "http://192.168.1.75:5000"
+        cfg["frigate"]["mqtt_server"] = "192.168.1.75"
+        cfg["frigate"]["object"] = "car"
+        cfg["notifications"]["digest"] = "daily"
+        cfg["notifications"]["ntfy_url"] = ""
+        warnings = [m for _lvl, m in wamf_diag._config_warnings(cfg)]
+        joined = " | ".join(warnings)
+        self.assertIn("Upstream-Beispielwert", joined)
+        self.assertIn("Objekt fest auf 'bird'", joined)
+        self.assertIn("kein Benachrichtigungskanal", joined)
+        summary = dict(wamf_diag._config_summary(cfg))
+        self.assertEqual(summary["Frigate-URL"], "http://192.168.1.75:5000")
+        self.assertEqual(summary["Kameras (nur diese)"], "vogelhaus")
+        self.assertIn("Home Assistant Discovery", summary)
+        self.assertNotIn("password", " ".join(str(v) for v in summary.values()))
+        info = wamf_diag._system_info(cfg)
+        self.assertEqual(info["extensions_version"], "1.2.0")
+        self.assertIn("python_version", info)
+        self.assertIn("archive", info)
+        self.assertTrue(info["bird_db_exists"])
+        self.assertIn("db_size", info)
+
+    def test_diag_run_checks_with_mocks(self):
+        cfg = self.write_config(ha={"enabled": False})
+        self.insert("Turdus merula", "ev-1")
+
+        class Resp:
+            def __init__(self, payload):
+                self.status_code = 200
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class FakeRequests:
+            def get(self, url, timeout=0):
+                if url.endswith("/api/version"):
+                    return Resp({"version": "0.14.1"})
+                if url.endswith("/api/config"):
+                    return Resp({"cameras": {"vogelhaus": {}, "garten": {}}})
+                raise AssertionError(url)
+
+        fake_req = FakeRequests()
+        with mock.patch.object(wamf_diag, "requests", fake_req), mock.patch.object(
+            wamf_diag.socket, "create_connection", return_value=mock.MagicMock()
+        ):
+            results = wamf_diag.run_checks(cfg)
+        levels = [lvl for lvl, _m in results]
+        text = " | ".join(m for _lvl, m in results)
+        self.assertEqual(levels.count("err"), 0)
+        self.assertIn("Frigate erreichbar", text)
+        self.assertIn("Version 0.14.1", text)
+        self.assertIn("Frigate-Kameras (2)", text)
+        self.assertIn("MQTT-Broker 10.0.0.2:1883 erreichbar", text)
+        self.assertIn("Lokales Archiv aktiv", text)
+        self.assertIn("Datenbank lesbar: 1 Erkennung(en), 1 Art(en)", text)
+
+        class FailRequests:
+            def get(self, url, timeout=0):
+                raise OSError("boom")
+
+        with mock.patch.object(wamf_diag, "requests", FailRequests()), mock.patch.object(
+            wamf_diag.socket, "create_connection", side_effect=OSError("refused")
+        ):
+            results = wamf_diag.run_checks(cfg)
+        text = " | ".join(m for _lvl, m in results)
+        self.assertIn("Frigate nicht erreichbar", text)
+        self.assertIn("MQTT-Broker 10.0.0.2:1883 nicht erreichbar", text)
+
+    def test_diag_sniff_mqtt_classifies_events(self):
+        import json as _json
+
+        cfg = self.write_config()
+        payloads = [
+            _json.dumps(
+                {
+                    "type": "new",
+                    "after": {
+                        "id": "ev1",
+                        "camera": "vogelhaus",
+                        "label": "bird",
+                        "score": 0.91,
+                        "start_time": 1766000000,
+                    },
+                }
+            ),
+            _json.dumps(
+                {
+                    "type": "new",
+                    "after": {
+                        "id": "ev2",
+                        "camera": "garten",
+                        "label": "bird",
+                        "score": 0.8,
+                    },
+                }
+            ),
+            _json.dumps(
+                {
+                    "type": "update",
+                    "after": {
+                        "id": "ev3",
+                        "camera": "vogelhaus",
+                        "label": "car",
+                        "score": 0.7,
+                    },
+                }
+            ),
+            "not json",
+        ]
+
+        class FakeMessage:
+            def __init__(self, payload):
+                self.payload = payload.encode("utf-8")
+
+        class FakeClient:
+            instances = []
+
+            def __init__(self, client_id):
+                self.client_id = client_id
+                self.on_message = None
+                self.calls = []
+                FakeClient.instances.append(self)
+
+            def username_pw_set(self, u, p):
+                self.calls.append(("auth", u, p))
+
+            def connect(self, host, port, keepalive):
+                self.calls.append(("connect", host, port, keepalive))
+
+            def loop_start(self):
+                self.calls.append(("loop_start",))
+
+            def subscribe(self, topic):
+                self.calls.append(("subscribe", topic))
+                for payload in payloads:
+                    self.on_message(self, None, FakeMessage(payload))
+
+            def loop_stop(self):
+                self.calls.append(("loop_stop",))
+
+            def disconnect(self):
+                self.calls.append(("disconnect",))
+
+        class FakeMqtt:
+            Client = FakeClient
+
+        with mock.patch.object(
+            wamf_diag.socket, "create_connection", return_value=mock.MagicMock()
+        ):
+            res = wamf_diag.sniff_mqtt(cfg, duration=0.01, mqtt_module=FakeMqtt)
+        self.assertTrue(res["ok"])
+        self.assertIsNone(res["error"])
+        self.assertEqual(res["topic"], "frigate/events")
+        self.assertEqual(res["count"], 4)
+        self.assertEqual(res["accepted"], 1)
+        msgs = res["messages"]
+        self.assertEqual(len(msgs), 4)
+        self.assertTrue(msgs[0]["accepted"])
+        self.assertEqual(msgs[0]["frigate_event"], "ev1")
+        self.assertFalse(msgs[1]["accepted"])
+        self.assertIn("nicht in frigate.camera", msgs[1]["reason"])
+        self.assertFalse(msgs[2]["accepted"])
+        self.assertIn("nicht 'bird'", msgs[2]["reason"])
+        self.assertEqual(msgs[3]["reason"], "kein gültiges JSON")
+        client = FakeClient.instances[0]
+        self.assertIn(("connect", "10.0.0.2", 1883, 30), client.calls)
+        self.assertIn(("subscribe", "frigate/events"), client.calls)
+        self.assertIn(("loop_stop",), client.calls)
+        self.assertIn(("disconnect",), client.calls)
+
+        with mock.patch.object(
+            wamf_diag.socket, "create_connection", side_effect=OSError("refused")
+        ):
+            res = wamf_diag.sniff_mqtt(cfg, duration=0.01, mqtt_module=FakeMqtt)
+        self.assertFalse(res["ok"])
+        self.assertIn("nicht erreichbar", res["error"])
+
+    def test_diag_recent_frigate_events(self):
+        cfg = self.write_config()
+
+        class Resp:
+            def __init__(self, status, payload):
+                self.status_code = status
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class FakeReq:
+            def __init__(self, resp):
+                self.resp = resp
+                self.calls = []
+
+            def get(self, url, params=None, timeout=0):
+                self.calls.append((url, params, timeout))
+                return self.resp
+
+        fake = FakeReq(
+            Resp(
+                200,
+                [
+                    {
+                        "id": "ev-a",
+                        "camera": "vogelhaus",
+                        "label": "bird",
+                        "top_score": 0.9,
+                        "start_time": 1766000000,
+                        "has_snapshot": True,
+                    },
+                    {
+                        "id": "ev-b",
+                        "camera": "garten",
+                        "label": "bird",
+                        "score": 0.7,
+                    },
+                ],
+            )
+        )
+        events, err = wamf_diag.recent_frigate_events(cfg, limit=5, requests_module=fake)
+        self.assertIsNone(err)
+        self.assertEqual(len(events), 2)
+        self.assertTrue(events[0]["accepted"])
+        self.assertFalse(events[1]["accepted"])
+        self.assertEqual(fake.calls[0][0], "http://10.0.0.5:5000/api/events")
+        self.assertEqual(fake.calls[0][1], {"limit": 5})
+        fake500 = FakeReq(Resp(500, {}))
+        events, err = wamf_diag.recent_frigate_events(cfg, requests_module=fake500)
+        self.assertEqual(events, [])
+        self.assertIn("HTTP 500", err)
+
+    def test_worker_status_saved(self):
+        import json as _json
+
+        cfg = self.write_config(archive_enabled=False, ha={"enabled": False})
+        summary = wamf_worker.run_once(cfg)
+        self.assertIn("archive", summary)
+        conn = sqlite3.connect(str(self.root / "data" / "extras.db"))
+        row = conn.execute("SELECT value FROM meta WHERE key='worker_status'").fetchone()
+        conn.close()
+        self.assertIsNotNone(row)
+        data = _json.loads(row[0])
+        self.assertIn("last_run", data)
+        self.assertIn("summary", data)
+        self.assertIn("notifications", data["summary"])
 
 
 if __name__ == "__main__":

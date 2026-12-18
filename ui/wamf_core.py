@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 BASE_DIR = Path(__file__).resolve().parent
+EXTENSIONS_VERSION = "1.2.0"
 
 EXTRAS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (

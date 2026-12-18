@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}
+Verlauf: {{ common_name }}
+{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mt-3 mb-2 flex-wrap gap-2">
+  <h2 class="mb-0">🕘 Verlauf: {{ common_name }}</h2>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gallery.gallery') }}">← Galerie</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('index') }}">Dashboard</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('settings.settings') }}">⚙️ Einstellungen</a>
+  </div>
+</div>
+<p class="text-muted mb-2">
+  {% if english_name %}<span class="me-2">{{ english_name }}</span>{% endif %}
+  <span class="fst-italic">{{ scientific_name }}</span>
+</p>
+
+{% if db_error %}
+<div class="alert alert-danger" role="alert">✘ Datenbank konnte nicht gelesen werden: {{ db_error }}</div>
+{% endif %}
+
+{% if detections %}
+<p class="text-muted small">
+  {{ total }} Erkennung(en) insgesamt{% if total > limit %}, neueste {{ limit }} angezeigt{% endif %}.
+  Klick auf ein Vorschaubild öffnet Schnappschuss und Clip.
+</p>
+<div class="row g-2">
+  {% for d in detections %}
+  <div class="col-12 col-sm-6 col-lg-4">
+    <div class="card shadow-sm h-100 flex-row">
+      <img src="{{ d.image_url }}"
+           alt="Vorschau {{ d.detection_time }}"
+           class="thumbnail"
+           style="width: 130px; height: 130px; object-fit: cover; background: #f1f3f5; cursor: pointer; border-radius: .375rem 0 0 .375rem"
+           onload="checkTransparentImage(this)"
+           onclick="showSnapshot('{{ d.snapshot_url }}', '{{ d.clip_url }}')">
+      <div class="card-body py-2">
+        <div class="small mb-1">{{ d.detection_time }}</div>
+        <div class="small text-muted">Kamera: {{ d.camera_name or '–' }} · Score: {{ '%.2f'|format(d.score) }}</div>
+        <div class="mt-1 d-flex gap-1 flex-wrap align-items-center">
+          {% if d.archived %}<span class="badge bg-success">Archiv</span>{% endif %}
+          <code class="small">{{ d.frigate_event }}</code>
+        </div>
+        <div class="mt-2">
+          <a class="btn btn-sm btn-outline-secondary"
+             href="{{ url_for('frigate_snapshot', frigate_event=d.frigate_event) }}"
+             target="_blank" rel="noopener">Schnappschuss</a>
+          <a class="btn btn-sm btn-outline-secondary"
+             href="{{ url_for('frigate_clip', frigate_event=d.frigate_event) }}"
+             target="_blank" rel="noopener">Clip</a>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="alert alert-info" role="alert">
+  🪶 Keine Erkennungen für <span class="fst-italic">{{ scientific_name }}</span> gefunden.
+  <a href="{{ url_for('gallery.gallery') }}">Zurück zur Galerie</a>
+</div>
+{% endif %}
+
+{% include 'modals_and_scripts.html' %}
+{% endblock %}

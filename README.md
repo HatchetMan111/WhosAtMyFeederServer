@@ -11,11 +11,13 @@ zurück und speichert die Erkennungen in SQLite. Dazu gibt es eine Web-UI mit
 Dashboard, Tages-/Stunden-/Arten-Auswertung, Snapshots und Video-Clips (direkt aus
 Frigate).
 
-**Erweiterungen des Installers (v1.1.0):** Einstellungen, Kamera-Auswahl und
-Verbindungstest direkt in der Web-UI, Vogel-Galerie mit Vorschaubildern, lokales
-Snapshot-Archiv mit Rotation (Fallback, wenn Frigate Events löscht), Statistik-Seite
-mit CSV-Export, Benachrichtigungen (ntfy, Telegram, Discord, E-Mail; neue Art +
-Tages-/Wochenzusammenfassung), deutsche Vogelnamen und Home-Assistant-MQTT-Discovery.
+**Erweiterungen des Installers (v1.2.0):** Einstellungen, Kamera-Auswahl und
+Verbindungstest direkt in der Web-UI, Vogel-Galerie mit Vorschaubildern, Suche/Filter
+und Art-Verlauf, lokales Snapshot-Archiv mit Rotation (Fallback, wenn Frigate Events
+löscht), Statistik-Seite mit CSV-Export, Benachrichtigungen (ntfy, Telegram, Discord,
+E-Mail; neue Art + Tages-/Wochenzusammenfassung), deutsche Vogelnamen,
+Home-Assistant-MQTT-Discovery, Diagnose-Assistent (Systemschnellcheck, MQTT-Mitschnitt,
+Frigate-Events) sowie Backup/Wartung (ZIP-Download, Config-Restore, VACUUM, Aufräumen).
 
 ## Voraussetzungen (für den Betrieb)
 
@@ -82,6 +84,10 @@ Am Ende bekommst du die URLs:
   Video-Clip.
 - **📊 Statistik:** `http://<LXC-IP>:7766/stats` – Top-Arten, Aktivität nach
   Tageszeit, 14-Tage-Verlauf und CSV-Export (`/stats/export.csv`).
+- **🩺 Diagnose:** `http://<LXC-IP>:7766/diagnose` – Systemschnellcheck,
+  MQTT-Live-Mitschnitt, letzte Frigate-Events, Worker-Status, Warnungen.
+- **💾 Backup & Wartung:** `http://<LXC-IP>:7766/backup` – ZIP-Backup,
+  Config-Wiederherstellung, VACUUM, alte Erkennungen/Archiv aufräumen.
 - **Config:** `/opt/whosatmyfeeder/config/config.yml` (im Container)
 - **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container); dazu
   `data/extras.db` (Archiv-Index, Benachrichtigungs-/Erstmeldungs-Status) und
@@ -188,8 +194,15 @@ Zusätzlich gibt es jetzt eine visuelle **Vogel-Galerie** in der Navigation
   optional englischer Untertitel + wissenschaftlicher Name, „N× erkannt“, zuletzt
   gesehen, Kamera, Score
 - **Klick aufs Bild** öffnet den Schnappschuss und den Video-Clip direkt aus Frigate
-  (gleiche Modal-Logik wie im Dashboard); „Details“ führt zur Arten-/Datumsliste;
-  bei lokal archivierten Karten zeigt ein grünes „Archiv“-Badge den Fallback
+  (gleiche Modal-Logik wie im Dashboard); „Verlauf“ öffnet die Art-Zeitleiste,
+  „Details“ die Arten-/Datumsliste; bei lokal archivierten Karten zeigt ein grünes
+  „Archiv“-Badge den Fallback
+- **Suche & Filter:** Suchfeld (deutsch/englisch/wissenschaftlich, z. B. „Amsel“,
+  „Blackbird“, „Turdus“), Kamera-Auswahl und Zeitraum (7/30/90 Tage/Gesamt);
+  „Zurücksetzen“ leert die Filter; leere Filter-Ergebnisse werden klar angezeigt
+- **🕘 Art-Verlauf** (`/gallery/species?scientific=…`): alle Erkennungen einer Art
+  (neueste 200) mit Vorschaubild (Archiv bevorzugt), Zeit, Kamera, Score, Event-ID,
+  „Archiv“-Badge sowie Links zu Schnappschuss/Clip (Klick aufs Bild öffnet das Modal)
 - **Leerer Zustand** erklärt verständlich: *„Noch keine erkannten Vögel“* – Bilder
   erscheinen automatisch, sobald Frigate ein `bird`-Event auf der ausgewählten
   Vogelhaus-Kamera über MQTT meldet; Link zu ⚙️ Einstellungen
@@ -252,6 +265,45 @@ Zusätzlich gibt es jetzt eine visuelle **Vogel-Galerie** in der Navigation
   heute**, **Arten heute**, **Erkennungen gesamt**; Availability-Topic
   `wamf/availability`. Sensoren erscheinen in Home Assistant automatisch (gerät
   „WhosAtMyFeeder“). Prefix/aus in `/settings`.
+
+### 🩺 Diagnose & Einrichtung (`/diagnose`)
+
+- **Konfigurationsübersicht ohne Secrets** (Frigate-URL, MQTT-Broker/Auth/User,
+  Kameras, Objekt/Threshold, Port, Archiv, deutsche Namen, HA, Kanäle, Digest,
+  Neue-Art-Meldung) + automatische Warnungen (Upstream-Platzhalter `192.168.1.75`,
+  Objekt ≠ `bird`-Hinweis, Digest ohne Kanal, fehlende Namensliste, fehlende DB/Config)
+- **✅ Systemschnellcheck:** Frigate `/api/version` (mit Version) und `/api/config`
+  (Kameranamen gegen `frigate.camera` abgleichen), MQTT-TCP 1883, Archiv-Status,
+  Datenbank lesbar (Erkennungen/Arten)
+- **📡 MQTT-Live-Mitschnitt (5 s):** verbindet sich mit dem konfigurierten Broker
+  (inkl. Auth), lauscht auf `<main_topic>/events` und listet empfangene Events mit
+  Zeit, Typ, Kamera, Objekt, Event-ID, Score; markiert **„wird verarbeitet“** oder
+  **„ignoriert“** inkl. Grund (Kamera nicht in `frigate.camera`, Objekt ist nicht
+  `bird`, ungültiges JSON). Ohne Events erscheint eine geführte Fehler-Checkliste
+- **🎬 Letzte Frigate-Events:** holt `/api/events?limit=5` direkt von Frigate, zeigt
+  Vorschaubilder (Klick = Snapshot/Clip-Modal), Kamera, Objekt, Score und ob das Event
+  zur Konfiguration passt
+- **Worker-/Systemstatus:** letzter Worker-Lauf (JSON aus `extras.db`), letzte
+  Benachrichtigungen inkl. Fehlermeldungen, DB-/Archivgrößen, freier Speicher,
+  Python-/Erweiterungs-Version, Container-Zeit
+
+### 💾 Backup & Wartung (`/backup`)
+
+- **⬇ Backup-ZIP:** `config.yml` (enthält Zugangsdaten/Tokens – Hinweis in der UI),
+  konsistente SQLite-Snapshots von `speciesid.db` und `extras.db` (über die
+  SQLite-Backup-API, auch bei laufender App), optional `archive/*.jpg` (Checkbox,
+  max. 5000 Dateien), `manifest.json` (Version, Zeitpunkt, Dateiliste, Zähler) und
+  `README.txt` mit Wiederherstellungs-Anleitung; Download über temporäre Datei mit
+  automatischer Bereinigung
+- **⬆ Config wiederherstellen:** Upload einer Backup-ZIP oder einzelnen `config.yml`;
+  Validierung (gültiges YAML mit `frigate`/`classification`/`webui`), atomares
+  Schreiben (chmod 600), automatischer Container-Neustart. DBs/Archiv werden dabei
+  nicht überschrieben (manuelle Anleitung im Backup/README)
+- **🧹 Wartung:** `VACUUM` für beide Datenbanken (Größe vorher/nachher), **alte
+  Erkennungen löschen** (Tage 1–3650) inkl. zugehöriger Archivbilder/Dateien und
+  Aufräumen von `notify_log`/`processed_events` älter als der Stichtag sowie
+  **Archiv komplett leeren** – alle Löschaktionen benötigen eine Bestätigungs-Checkbox
+  (plus Browser-Rückfrage)
 
 ## Config nachträglich ändern
 
@@ -390,23 +442,26 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
 ## Tests
 
 - `bash -n install/whosatmyfeeder.sh`, `shellcheck -S warning install/whosatmyfeeder.sh` – sauber
-- `bash harness/run.sh` – **350/350 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
+- `bash harness/run.sh` – **384/384 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
   Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-/Galerie-/
-  Statistik-UI-Patches, Worker-/Namen-Hooks, Config-Migration, Idempotenz, Fehlerketten,
-  Status, Uninstall)
-- `python3 ui/test_settings_routes.py` – **23/23 Tests grün** (Flask-Testclient:
+  Statistik-/Diagnose-/Backup-UI-Patches, Worker-/Namen-Hooks, Config-Migration,
+  Idempotenz, Fehlerketten, Status, Uninstall)
+- `python3 ui/test_settings_routes.py` – **29/29 Tests grün** (Flask-Testclient:
   Formular/Passwort-Hiding, Validierung, Verbindungstest, atomisches Speichern,
   YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität, Frigate-
   Kamera-Abruf `/api/config` + `/api/stats`-Fallback, Checkbox-Mehrfachauswahl,
   „Kameras laden“-Button, manueller Fallback bei nicht erreichbarem Frigate,
   Galerie-Karten/Vorschaubilder/Leerer-Zustand/DB-Fehler, lokales Archiv-Fallback,
   deutsche Namen, neue Settings-Felder/Validierung/Secret-Hiding, Testnachricht,
-  Statistik-Seite + CSV-Export)
-- `python3 ui/test_features.py` – **17/17 Tests grün** (Archiv-Speichern/Update/404/
+  Statistik-Seite + CSV-Export, Galerie-Suche/Filter/Art-Verlauf, Diagnose-Seite +
+  Aktionen, Backup-ZIP/Config-Restore/VACUUM/Purge/Archiv leeren)
+- `python3 ui/test_features.py` – **22/22 Tests grün** (Archiv-Speichern/Update/404/
   Retry/Quota-Rotation/Deaktivierung, Neue-Art-Meldung mit Baseline + Einmaligkeit,
   Tages-/Wochen-Digest ohne Doppelversand, ntfy/Telegram/Discord/E-Mail-Versand,
-  Formatter, HA-Discovery-Payloads + Publish-nur-bei-Änderung, deutsche Namen)
+  Formatter, HA-Discovery-Payloads + Publish-nur-bei-Änderung, deutsche Namen,
+  Diagnose-Warnungen/Systeminfo, Systemschnellcheck, MQTT-Sniff-Klassifikation,
+  Frigate-Events, Worker-Status)
 - **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
   CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
   SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und

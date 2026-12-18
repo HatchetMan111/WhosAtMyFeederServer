@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+
+{% block title %}
+Backup &amp; Wartung
+{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mt-3 mb-2 flex-wrap gap-2">
+  <h2 class="mb-0">💾 Backup &amp; Wartung</h2>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('index') }}">← Dashboard</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('settings.settings') }}">⚙️ Einstellungen</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('diag.diagnose') }}">🩺 Diagnose</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('stats.stats') }}">📊 Statistik</a>
+  </div>
+</div>
+<p class="text-muted">
+  Backup von Konfiguration, Datenbanken und optional den lokalen Archivbildern,
+  Wiederherstellung der Config sowie Aufräum-/Komprimierfunktionen.
+</p>
+
+{% if restore_message %}
+<div class="alert alert-info" role="alert" id="restartNotice">
+  ✔ {{ restore_message }}
+  <span id="restartStatus">Die Seite wird automatisch neu geladen, sobald die Web-UI wieder antwortet …</span>
+</div>
+{% endif %}
+
+{% if errors %}
+<div class="alert alert-danger" role="alert">
+  <strong>Bitte korrigieren:</strong>
+  <ul class="mb-0 mt-1">
+    {% for err in errors %}
+    <li>{{ err }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if results %}
+<div class="mb-3">
+  <h6 class="text-muted">Ergebnis</h6>
+  {% for level, message in results %}
+  <div class="alert alert-{{ 'success' if level == 'ok' else ('warning' if level == 'warn' else 'danger') }} py-2 mb-2" role="alert">
+    {{ '✔' if level == 'ok' else ('⚠' if level == 'warn' else '✘') }} {{ message }}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="row g-3 mb-3">
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Erkennungen / Arten</div>
+      <div class="fs-4 fw-bold">{{ storage.detections }} / {{ storage.species }}</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Datenbanken</div>
+      <div class="fs-4 fw-bold">{{ storage.db_size }}</div>
+      <div class="small text-muted">extras.db: {{ storage.extras_size }}</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Lokales Archiv</div>
+      <div class="fs-4 fw-bold">{{ storage.archive.count }} Bilder</div>
+      <div class="small text-muted">{{ storage.archive_size }} / max. {{ storage.archive.max_mb }} MB</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Speicherplatz /data</div>
+      <div class="fs-4 fw-bold">{{ storage.disk_free }} frei</div>
+      <div class="small text-muted">von {{ storage.disk_total }}</div>
+    </div></div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">⬇ Backup herunterladen</h5>
+    <p class="small text-muted mb-2">
+      Enthält <code>config.yml</code> (mit Zugangsdaten/Tokens – vertraulich behandeln!),
+      konsistente Kopien von <code>speciesid.db</code> und <code>extras.db</code>, optional
+      alle Archiv-Snapshots sowie eine Anleitung zum Wiederherstellen.
+      Letzte Erkennung: {{ storage.newest or '–' }}{% if storage.oldest %} · älteste: {{ storage.oldest }}{% endif %}
+    </p>
+    <form method="get" action="{{ url_for('backup.download') }}" class="d-flex gap-3 align-items-center flex-wrap">
+      <input type="hidden" name="archive" value="0">
+      <div class="form-check mb-0">
+        <input class="form-check-input" type="checkbox" id="include_archive" name="archive" value="1" checked>
+        <label class="form-check-label" for="include_archive">Archiv-Snapshots einschließen</label>
+      </div>
+      <button type="submit" class="btn btn-primary">⬇ Backup-ZIP herunterladen</button>
+    </form>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">⬆ Config wiederherstellen</h5>
+    <p class="small text-muted mb-2">
+      Backup-ZIP oder eine einzelne <code>config.yml</code> hochladen. Die Datei wird
+      validiert, atomar geschrieben (chmod 600) und der App-Container startet neu.
+      Datenbanken/Archiv werden dabei nicht überschrieben – dafür die Anleitung in
+      der <code>README.txt</code> im Backup nutzen.
+    </p>
+    <form method="post" action="{{ url_for('backup.restore_config') }}" enctype="multipart/form-data" class="d-flex gap-2 align-items-center flex-wrap">
+      <input class="form-control" style="max-width: 380px" type="file" name="config_file" accept=".zip,.yml,.yaml" required>
+      <button type="submit" class="btn btn-outline-primary">⬆ Config wiederherstellen</button>
+    </form>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h5 class="card-title">🧹 Wartung</h5>
+
+    <div class="mb-3">
+      <form method="post" action="{{ url_for('backup.maintenance') }}">
+        <input type="hidden" name="action" value="vacuum">
+        <button type="submit" class="btn btn-outline-secondary">🧹 Datenbanken komprimieren (VACUUM)</button>
+        <div class="form-text">Gibt nach dem Löschen/Update ungenutzten Platz in speciesid.db und extras.db frei.</div>
+      </form>
+    </div>
+
+    <hr>
+
+    <form method="post" action="{{ url_for('backup.maintenance') }}" class="mb-3"
+          onsubmit="return confirm('Wirklich ältere Erkennungen und zugehörige Archivbilder löschen?');">
+      <input type="hidden" name="action" value="purge">
+      <input type="hidden" name="confirm" value="0">
+      <div class="row g-2 align-items-end">
+        <div class="col-sm-3">
+          <label class="form-label" for="purge_days">Erkennungen älter als (Tage)</label>
+          <input class="form-control" id="purge_days" name="days" type="number" min="1" max="3650" value="365" required>
+        </div>
+        <div class="col-sm-5">
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" id="purge_confirm" name="confirm" value="1">
+            <label class="form-check-label" for="purge_confirm">
+              Ich möchte alte Erkennungen inkl. zugehöriger Archivbilder löschen
+            </label>
+          </div>
+        </div>
+        <div class="col-sm-4">
+          <button type="submit" class="btn btn-outline-danger">🗑️ Alte Erkennungen löschen</button>
+        </div>
+      </div>
+      <div class="form-text">Löscht Erkennungen, deren Datum älter als der gewählte Zeitraum ist, sowie die zugehörigen lokalen Archiv-Snapshots. Arten-Historie (first_seen) bleibt erhalten.</div>
+    </form>
+
+    <hr>
+
+    <form method="post" action="{{ url_for('backup.maintenance') }}"
+          onsubmit="return confirm('Wirklich das komplette lokale Archiv leeren?');">
+      <input type="hidden" name="action" value="clear_archive">
+      <input type="hidden" name="confirm" value="0">
+      <div class="d-flex gap-2 align-items-center flex-wrap">
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="archive_confirm" name="confirm" value="1">
+          <label class="form-check-label" for="archive_confirm">
+            Ich möchte alle lokalen Archivbilder löschen (Frigate-Bilder bleiben unberührt)
+          </label>
+        </div>
+        <button type="submit" class="btn btn-outline-danger">🗑️ Archiv leeren</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if restarting %}
+<script>
+(function () {
+  var target = "{{ url_for('settings.settings') }}?saved=1";
+  var started = Date.now();
+  function schedule() {
+    if (Date.now() - started > 120000) {
+      var st = document.getElementById("restartStatus");
+      if (st) { st.textContent = "Neustart dauert länger als erwartet – bitte Seite manuell neu laden."; }
+      return;
+    }
+    setTimeout(poll, 1500);
+  }
+  function poll() {
+    fetch("/", { cache: "no-store" }).then(function (resp) {
+      if (resp.ok) {
+        window.location.href = target;
+      } else {
+        schedule();
+      }
+    }).catch(schedule);
+  }
+  setTimeout(poll, 4500);
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -37,7 +37,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.1.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
+INSTALLER_VERSION="1.2.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
 APP_NAME="WhosAtMyFeeder"
 APP_SLUG="whosatmyfeeder"
 UPSTREAM_OWNER="mmcc-xx"
@@ -784,20 +784,25 @@ fetch_ui_file "wamf_notify.py" "Benachrichtigungs-Modul"
 fetch_ui_file "wamf_ha.py" "Home-Assistant-Modul"
 fetch_ui_file "wamf_worker.py" "Hintergrund-Worker"
 fetch_ui_file "wamf_stats.py" "Statistik-Modul"
+fetch_ui_file "wamf_diag.py" "Diagnose-Modul"
+fetch_ui_file "wamf_backup.py" "Backup-Modul"
 fetch_ui_file "birdnames_de.json" "Deutsche Vogelnamen"
 fetch_ui_file "templates/settings.html" "Settings-Template"
 fetch_ui_file "templates/gallery.html" "Galerie-Template"
 fetch_ui_file "templates/stats.html" "Statistik-Template"
+fetch_ui_file "templates/diagnose.html" "Diagnose-Template"
+fetch_ui_file "templates/species.html" "Arten-Verlauf-Template"
+fetch_ui_file "templates/backup.html" "Backup-Template"
 # webui.py: Blueprints importieren und registrieren (idempotent)
 if ! grep -q 'from settings_routes import' "$SRC_DIR/webui.py"; then
-    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp, gallery_bp, stats_bp' "$SRC_DIR/webui.py"
-elif ! grep -q 'stats_bp' "$SRC_DIR/webui.py"; then
-    # Falls eine frühere Version nur settings_bp/gallery_bp importiert hat
-    sed -i -E 's/^from settings_routes import .*$/from settings_routes import settings_bp, gallery_bp, stats_bp/' "$SRC_DIR/webui.py"
+    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp, gallery_bp, stats_bp, diag_bp, backup_bp' "$SRC_DIR/webui.py"
+elif ! grep -q 'diag_bp' "$SRC_DIR/webui.py" || ! grep -q 'backup_bp' "$SRC_DIR/webui.py"; then
+    # Falls eine frühere Version nur settings_bp/gallery_bp/(stats_bp) importiert hat
+    sed -i -E 's/^from settings_routes import .*$/from settings_routes import settings_bp, gallery_bp, stats_bp, diag_bp, backup_bp/' "$SRC_DIR/webui.py"
 fi
-grep -q 'from settings_routes import settings_bp, gallery_bp, stats_bp' "$SRC_DIR/webui.py" \
+grep -q 'from settings_routes import settings_bp, gallery_bp, stats_bp, diag_bp, backup_bp' "$SRC_DIR/webui.py" \
     || die "webui.py-Patch (Blueprint-Import) fehlgeschlagen."
-for bp in settings_bp gallery_bp stats_bp; do
+for bp in settings_bp gallery_bp stats_bp diag_bp backup_bp; do
     if ! grep -q "app.register_blueprint($bp)" "$SRC_DIR/webui.py"; then
         sed -i "/^app = Flask(__name__)$/a app.register_blueprint($bp)" "$SRC_DIR/webui.py"
     fi
@@ -817,8 +822,16 @@ if ! grep -q 'stats.stats' "$SRC_DIR/templates/base.html"; then
     sed -i "s|🖼️ Galerie</a></li>|🖼️ Galerie</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('stats.stats') }}\">📊 Statistik</a></li>|" "$SRC_DIR/templates/base.html"
     grep -q 'stats.stats' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Statistik-Navlink) fehlgeschlagen."
 fi
+if ! grep -q 'diag.diagnose' "$SRC_DIR/templates/base.html"; then
+    sed -i "s|📊 Statistik</a></li>|📊 Statistik</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('diag.diagnose') }}\">🩺 Diagnose</a></li>|" "$SRC_DIR/templates/base.html"
+    grep -q 'diag.diagnose' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Diagnose-Navlink) fehlgeschlagen."
+fi
+if ! grep -q 'backup.backup_page' "$SRC_DIR/templates/base.html"; then
+    sed -i "s|🩺 Diagnose</a></li>|🩺 Diagnose</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('backup.backup_page') }}\">💾 Backup</a></li>|" "$SRC_DIR/templates/base.html"
+    grep -q 'backup.backup_page' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Backup-Navlink) fehlgeschlagen."
+fi
 # Dockerfile: alle Erweiterungsmodule + deutsche Namen mit ins Image kopieren (idempotent)
-for f in settings_routes.py wamf_core.py wamf_archive.py wamf_notify.py wamf_ha.py wamf_worker.py wamf_stats.py birdnames_de.json; do
+for f in settings_routes.py wamf_core.py wamf_archive.py wamf_notify.py wamf_ha.py wamf_worker.py wamf_stats.py wamf_diag.py wamf_backup.py birdnames_de.json; do
     if ! grep -q "^COPY $f \.$" "$SRC_DIR/Dockerfile"; then
         sed -i "/^COPY queries.py \.$/a COPY $f ." "$SRC_DIR/Dockerfile"
     fi
@@ -1216,6 +1229,8 @@ print_summary() {
     echo -e "  ${GREEN}  ⚙️  Einstellungen: http://${ct_ip}:${UI_PORT}/settings${NC}"
     echo -e "  ${GREEN}  🖼️  Vogel-Galerie: http://${ct_ip}:${UI_PORT}/gallery${NC}"
     echo -e "  ${GREEN}  📊 Statistik:     http://${ct_ip}:${UI_PORT}/stats${NC}"
+    echo -e "  ${GREEN}  🩺 Diagnose:      http://${ct_ip}:${UI_PORT}/diagnose${NC}"
+    echo -e "  ${GREEN}  💾 Backup/Wartung: http://${ct_ip}:${UI_PORT}/backup${NC}"
     echo -e "  ${GREEN}  🗄️  Archiv · 🔔 Benachrichtigungen · HA: unter ⚙️ Einstellungen${NC}"
     echo -e "  ${GREEN}  🐚 Terminal:  pct enter ${CT_ID}${NC}"
     if [[ -n "$CT_PASSWORD" ]]; then

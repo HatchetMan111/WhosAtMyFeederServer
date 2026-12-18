@@ -18,12 +18,14 @@ import signal
 import socket
 import sqlite3
 import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
 from flask import Blueprint, abort, render_template, request, send_file, url_for
 
 from wamf_archive import archive_stats, get_archive_for_event, get_species_archive
+from wamf_backup import backup_bp  # noqa: F401  (re-exported for webui.py import)
 from wamf_core import (
     archive_config,
     as_bool,
@@ -37,6 +39,7 @@ from wamf_core import (
     ui_config,
     yaml_quote,
 )
+from wamf_diag import diag_bp  # noqa: F401  (re-exported for webui.py import)
 from wamf_notify import CHANNEL_LABELS, configured_channels, send_notifications
 from wamf_stats import stats_bp  # noqa: F401  (re-exported for webui.py import)
 
@@ -763,29 +766,88 @@ def settings():
     )
 
 
-def _load_gallery_items(limit=60):
+def _parse_gallery_filter():
+    q = (request.args.get("q") or "").strip()
+    camera = (request.args.get("camera") or "").strip()
+    days = (request.args.get("days") or "").strip()
+    if days not in ("7", "30", "90"):
+        days = ""
+    return q, camera, days
+
+
+def _gallery_cameras():
+    DB = data_db_path()
+    if not DB.exists():
+        return []
+    try:
+        conn = sqlite3.connect(str(DB))
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT camera_name FROM detections "
+                "WHERE camera_name != '' ORDER BY camera_name"
+            ).fetchall()
+            return [str(r[0]) for r in rows if r and r[0]]
+        finally:
+            conn.close()
+    except Exception:
+        return []
+
+
+def _load_gallery_items(limit=60, q=None, camera=None, days=None):
     """One gallery card per detected species, preferring local archived snapshots."""
     DB = data_db_path()
     if not DB.exists():
         return [], 0, None
     cfg = _load_config()
+    where = []
+    params = []
+    if camera:
+        where.append("camera_name = ?")
+        params.append(camera)
+    if days:
+        try:
+            start = (datetime.now().date() - timedelta(days=int(days) - 1)).strftime(
+                "%Y-%m-%d"
+            )
+            where.append("DATE(detection_time) >= ?")
+            params.append(start)
+        except Exception:
+            pass
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    q_norm = str(q or "").strip().lower()
     try:
         conn = sqlite3.connect(str(DB))
         conn.row_factory = sqlite3.Row
         try:
-            total = int(conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0])
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM detections" + where_sql, tuple(params)
+                ).fetchone()[0]
+            )
             species_rows = conn.execute(
                 "SELECT display_name, COUNT(*) AS total, MAX(detection_time) AS last_seen "
-                "FROM detections GROUP BY display_name ORDER BY last_seen DESC LIMIT ?",
-                (limit,),
+                "FROM detections"
+                + where_sql
+                + " GROUP BY display_name ORDER BY last_seen DESC",
+                tuple(params),
             ).fetchall()
             items = []
             for row in species_rows:
                 scientific_name = str(row["display_name"])
+                common_name = display_name(scientific_name, cfg=cfg)
+                english_name = english_common_name(scientific_name) or ""
+                if q_norm:
+                    haystack = " ".join(
+                        [scientific_name, common_name, english_name]
+                    ).lower()
+                    if q_norm not in haystack:
+                        continue
                 latest = conn.execute(
                     "SELECT frigate_event, detection_time, score, camera_name FROM detections "
-                    "WHERE display_name = ? ORDER BY detection_time DESC, score DESC LIMIT 1",
-                    (scientific_name,),
+                    "WHERE display_name = ?"
+                    + where_sql.replace(" WHERE ", " AND ")
+                    + " ORDER BY detection_time DESC, score DESC LIMIT 1",
+                    (scientific_name,) + tuple(params),
                 ).fetchone()
                 if latest is None:
                     continue
@@ -811,8 +873,6 @@ def _load_gallery_items(limit=60):
                     )
                     clip_url = url_for("frigate_clip", frigate_event=latest_event)
                     archived = False
-                common_name = display_name(scientific_name, cfg=cfg)
-                english_name = english_common_name(scientific_name) or ""
                 items.append(
                     {
                         "scientific_name": scientific_name,
@@ -831,6 +891,8 @@ def _load_gallery_items(limit=60):
                         "archived": archived,
                     }
                 )
+                if len(items) >= limit:
+                    break
         finally:
             conn.close()
         return items, total, None
@@ -840,7 +902,8 @@ def _load_gallery_items(limit=60):
 
 @gallery_bp.route("/gallery")
 def gallery():
-    items, total, error = _load_gallery_items()
+    q, camera, days = _parse_gallery_filter()
+    items, total, error = _load_gallery_items(q=q, camera=camera, days=days)
     try:
         stats = archive_stats()
     except Exception:
@@ -851,6 +914,86 @@ def gallery():
         total_detections=total,
         db_error=error,
         archive_stats=stats,
+        q=q,
+        camera=camera,
+        days=days,
+        cameras=_gallery_cameras(),
+        filters_active=bool(q or camera or days),
+    )
+
+
+@gallery_bp.route("/gallery/species")
+def species_timeline():
+    scientific = (request.args.get("scientific") or "").strip()
+    if not scientific:
+        abort(404)
+    cfg = _load_config()
+    DB = data_db_path()
+    detections = []
+    total = 0
+    error = None
+    if DB.exists():
+        try:
+            conn = sqlite3.connect(str(DB))
+            conn.row_factory = sqlite3.Row
+            try:
+                total = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM detections WHERE display_name = ?",
+                        (scientific,),
+                    ).fetchone()[0]
+                    or 0
+                )
+                rows = conn.execute(
+                    "SELECT detection_time, score, camera_name, frigate_event "
+                    "FROM detections WHERE display_name = ? "
+                    "ORDER BY detection_time DESC, id DESC LIMIT 200",
+                    (scientific,),
+                ).fetchall()
+                for row in rows:
+                    event = str(row["frigate_event"])
+                    entry = get_archive_for_event(event)
+                    if entry:
+                        image_url = url_for(
+                            "gallery.archive_snapshot", frigate_event=event
+                        )
+                        snapshot_url = image_url
+                        archived = True
+                    else:
+                        image_url = url_for(
+                            "frigate_thumbnail", frigate_event=event
+                        )
+                        snapshot_url = url_for(
+                            "frigate_snapshot", frigate_event=event
+                        )
+                        archived = False
+                    detections.append(
+                        {
+                            "frigate_event": event,
+                            "detection_time": str(row["detection_time"] or ""),
+                            "score": float(row["score"]) if row["score"] is not None else 0.0,
+                            "camera_name": str(row["camera_name"] or ""),
+                            "image_url": image_url,
+                            "snapshot_url": snapshot_url,
+                            "clip_url": url_for("frigate_clip", frigate_event=event),
+                            "archived": archived,
+                        }
+                    )
+            finally:
+                conn.close()
+        except Exception as exc:
+            error = str(exc)
+    common_name = display_name(scientific, cfg=cfg)
+    english_name = english_common_name(scientific) or ""
+    return render_template(
+        "species.html",
+        scientific_name=scientific,
+        common_name=common_name,
+        english_name=english_name if english_name != common_name else "",
+        detections=detections,
+        total=total,
+        limit=200,
+        db_error=error,
     )
 
 

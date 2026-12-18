@@ -6,11 +6,13 @@ Läuft ohne Container/Netz:
 """
 
 import importlib.util
+import io
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -79,18 +81,11 @@ class SettingsUiTest(unittest.TestCase):
         (root / "templates").mkdir()
         (root / "config" / "config.yml").write_text(SEED_CONFIG, encoding="utf-8")
         (root / "templates" / "base.html").write_text(BASE_TEMPLATE, encoding="utf-8")
-        (root / "templates" / "settings.html").write_text(
-            (UI_DIR / "templates" / "settings.html").read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        (root / "templates" / "gallery.html").write_text(
-            (UI_DIR / "templates" / "gallery.html").read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        (root / "templates" / "stats.html").write_text(
-            (UI_DIR / "templates" / "stats.html").read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
+        for name in ("settings.html", "gallery.html", "stats.html", "diagnose.html", "species.html", "backup.html"):
+            (root / "templates" / name).write_text(
+                (UI_DIR / "templates" / name).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
         (root / "templates" / "modals_and_scripts.html").write_text(
             '<div id="snapshotModal"></div><div id="videoModal"></div>',
             encoding="utf-8",
@@ -139,6 +134,8 @@ class SettingsUiTest(unittest.TestCase):
         app.register_blueprint(self.mod.settings_bp)
         app.register_blueprint(self.mod.gallery_bp)
         app.register_blueprint(self.mod.stats_bp)
+        app.register_blueprint(self.mod.diag_bp)
+        app.register_blueprint(self.mod.backup_bp)
         app.add_url_rule("/", "index", lambda: "ok")
         app.add_url_rule(
             "/frigate/<frigate_event>/thumbnail.jpg",
@@ -657,7 +654,7 @@ class SettingsUiTest(unittest.TestCase):
         self._insert_detection("Parus major", "ev-mj", "2026-12-17 11:00:00", 0.8)
         html = self.client.get("/gallery").get_data(as_text=True)
         self.assertIn("Eurasian Blackbird", html)
-        self.assertNotIn("Amsel", html)
+        self.assertNotIn('card-title mb-1">Amsel', html)
         self.config_path.write_text(
             self.config_path.read_text(encoding="utf-8").replace(
                 "german_names: false", "german_names: true"
@@ -665,8 +662,8 @@ class SettingsUiTest(unittest.TestCase):
             encoding="utf-8",
         )
         html = self.client.get("/gallery").get_data(as_text=True)
-        self.assertIn("Amsel", html)
-        self.assertIn("Kohlmeise", html)
+        self.assertIn('card-title mb-1">Amsel', html)
+        self.assertIn('card-title mb-1">Kohlmeise', html)
         self.assertIn("Eurasian Blackbird", html)  # englischer Untertitel bleibt sichtbar
 
     def test_stats_page_and_csv_export(self):
@@ -721,6 +718,275 @@ class SettingsUiTest(unittest.TestCase):
         html = resp.get_data(as_text=True)
         self.assertIn("Noch keine Daten für die Statistik", html)
         self.assertIn("/settings", html)
+
+    def test_gallery_filters_search_camera_days(self):
+        from datetime import datetime, timedelta
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        old = (datetime.now() - timedelta(days=400)).strftime("%Y-%m-%d")
+        self._insert_detection("Turdus merula", "ev-f1", today + " 10:00:00", 0.9, "vogelhaus")
+        self._insert_detection("Turdus merula", "ev-f2", old + " 10:00:00", 0.8, "vogelhaus")
+        self._insert_detection("Parus major", "ev-f3", today + " 11:00:00", 0.85, "garten")
+        html = self.client.get("/gallery?camera=garten").get_data(as_text=True)
+        self.assertIn("Great Tit", html)
+        self.assertNotIn("Eurasian Blackbird", html)
+        self.assertIn("1 Vogelart(en) · 1 Erkennung(en) insgesamt", html)
+        self.assertIn("Zurücksetzen", html)
+        html = self.client.get("/gallery?q=Blackbird").get_data(as_text=True)
+        self.assertIn("Eurasian Blackbird", html)
+        self.assertNotIn("Great Tit", html)
+        html = self.client.get("/gallery?q=turdus").get_data(as_text=True)
+        self.assertIn("Eurasian Blackbird", html)
+        html = self.client.get("/gallery?days=7").get_data(as_text=True)
+        self.assertIn("Eurasian Blackbird", html)
+        self.assertIn("Great Tit", html)
+        self.assertIn("2 Vogelart(en) · 2 Erkennung(en) insgesamt", html)
+        html = self.client.get("/gallery?q=Gibtsnicht").get_data(as_text=True)
+        self.assertIn("Keine Erkennungen für die gewählten Filter", html)
+        self.assertIn("Zurücksetzen", html)
+
+    def test_gallery_species_timeline(self):
+        import wamf_archive
+
+        self._insert_detection("Turdus merula", "ev-ts1", "2026-12-17 10:00:00", 0.8)
+        self._insert_detection("Turdus merula", "ev-ts2", "2026-12-18 11:00:00", 0.92)
+        wamf_archive.save_archive_snapshot(
+            "ev-ts2", "Turdus merula", 0.92, "2026-12-18 11:00:00", "vogelhaus", b"\xff\xd8IMG"
+        )
+        resp = self.client.get("/gallery/species?scientific=Turdus%20merula")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Verlauf: Eurasian Blackbird", html)
+        self.assertIn("Turdus merula", html)
+        self.assertIn("2 Erkennung(en) insgesamt", html)
+        self.assertIn("ev-ts1", html)
+        self.assertIn("ev-ts2", html)
+        self.assertIn("/archive/ev-ts2/snapshot.jpg", html)
+        self.assertIn("/frigate/ev-ts1/thumbnail.jpg", html)
+        self.assertIn("Archiv", html)
+        self.assertEqual(self.client.get("/gallery/species").status_code, 404)
+        resp = self.client.get("/gallery/species?scientific=Unknownus%20birdus")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Keine Erkennungen für", resp.get_data(as_text=True))
+
+    def test_diagnose_page_and_actions(self):
+        import wamf_diag
+
+        resp = self.client.get("/diagnose")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        for text in (
+            "Diagnose &amp; Einrichtung",
+            "Systemschnellcheck",
+            "MQTT-Events mitschneiden",
+            "Letzte Frigate-Events holen",
+            "Konfiguration (ohne Passwörter/Tokens)",
+            "10.120.9.9:5000",
+            "birdcam, garden",
+            "Letzter Worker-Lauf",
+        ):
+            self.assertIn(text, html)
+        self.assertNotIn("secret-pass", html)
+        self.assertNotIn("ntfy-secret-token", html)
+        with mock.patch.object(
+            wamf_diag, "run_checks", return_value=[("ok", "Frigate mock ok"), ("warn", "MQTT Hinweis")]
+        ):
+            resp = self.client.post("/diagnose", data={"action": "check"})
+        html = resp.get_data(as_text=True)
+        self.assertIn("Ergebnis: Systemschnellcheck", html)
+        self.assertIn("Frigate mock ok", html)
+        self.assertIn("MQTT Hinweis", html)
+        fake_sniff = {
+            "ok": True,
+            "error": None,
+            "topic": "frigate/events",
+            "host": "10.120.9.8",
+            "duration": 5.0,
+            "count": 2,
+            "accepted": 1,
+            "messages": [
+                {
+                    "type": "new",
+                    "camera": "birdcam",
+                    "label": "bird",
+                    "frigate_event": "ev-ok",
+                    "score": 0.91,
+                    "start_time": "2026-12-18 10:00:00",
+                    "camera_ok": True,
+                    "label_ok": True,
+                    "accepted": True,
+                    "reason": "Kamera und Objekt passen – Event wird verarbeitet",
+                },
+                {
+                    "type": "new",
+                    "camera": "garten",
+                    "label": "bird",
+                    "frigate_event": "ev-no",
+                    "score": 0.8,
+                    "start_time": "2026-12-18 10:01:00",
+                    "camera_ok": False,
+                    "label_ok": True,
+                    "accepted": False,
+                    "reason": "Kamera 'garten' ist nicht in frigate.camera",
+                },
+            ],
+        }
+        with mock.patch.object(wamf_diag, "sniff_mqtt", return_value=fake_sniff):
+            resp = self.client.post("/diagnose", data={"action": "sniff"})
+        html = resp.get_data(as_text=True)
+        self.assertIn("MQTT-Mitschnitt", html)
+        self.assertIn("2</strong> Nachricht(en), davon <strong>1</strong>", html)
+        self.assertIn("wird verarbeitet", html)
+        self.assertIn("ignoriert", html)
+        self.assertIn("Kamera &#39;garten&#39; ist nicht in frigate.camera", html)
+        fake_events = [
+            {
+                "id": "ev-frig",
+                "camera": "birdcam",
+                "label": "bird",
+                "score": 0.88,
+                "start_time": "2026-12-18 10:02:00",
+                "type": "end",
+                "accepted": True,
+                "has_snapshot": True,
+                "has_clip": True,
+            }
+        ]
+        with mock.patch.object(
+            wamf_diag, "recent_frigate_events", return_value=(fake_events, None)
+        ):
+            resp = self.client.post("/diagnose", data={"action": "frigate_events"})
+        html = resp.get_data(as_text=True)
+        self.assertIn("Letzte Frigate-Events", html)
+        self.assertIn("ev-frig", html)
+        self.assertIn("/frigate/ev-frig/thumbnail.jpg", html)
+        self.assertIn("passt", html)
+
+    def test_backup_page_and_zip_download(self):
+        import wamf_archive
+
+        self._insert_detection("Turdus merula", "ev-bk", "2026-12-17 10:00:00", 0.9)
+        wamf_archive.save_archive_snapshot(
+            "ev-bk", "Turdus merula", 0.9, "2026-12-17 10:00:00", "vogelhaus", b"\xff\xd8ARCHIV"
+        )
+        resp = self.client.get("/backup")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Backup &amp; Wartung", html)
+        self.assertIn("Backup-ZIP herunterladen", html)
+        self.assertIn("Config wiederherstellen", html)
+        self.assertIn("VACUUM", html)
+
+        resp = self.client.get("/backup/download?archive=1")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.mimetype.startswith("application/zip"))
+        data = resp.get_data()
+        resp.close()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+            self.assertIn("config.yml", names)
+            self.assertIn("speciesid.db", names)
+            self.assertIn("extras.db", names)
+            self.assertIn("archive/ev-bk.jpg", names)
+            self.assertIn("manifest.json", names)
+            self.assertIn("README.txt", names)
+            db_bytes = zf.read("speciesid.db")
+            self.assertIn(b"ev-bk", db_bytes)
+            self.assertEqual(zf.read("archive/ev-bk.jpg"), b"\xff\xd8ARCHIV")
+            import json as _json
+
+            manifest = _json.loads(zf.read("manifest.json"))
+            self.assertEqual(manifest["version"], "1.2.0")
+            self.assertEqual(manifest["counts"]["detections"], 1)
+            self.assertIn("Wiederherstellen", zf.read("README.txt").decode("utf-8"))
+        resp = self.client.get("/backup/download?archive=0")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_data()
+        resp.close()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            self.assertNotIn("archive/ev-bk.jpg", zf.namelist())
+
+    def test_backup_restore_config_zip_and_plain(self):
+        new_config = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+        new_config["classification"]["threshold"] = 0.93
+        new_config["frigate"]["frigate_url"] = "http://restore.local:5000"
+        cfg_bytes = yaml.safe_dump(new_config, sort_keys=False).encode("utf-8")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("config.yml", cfg_bytes)
+        buf.seek(0)
+        resp = self.client.post(
+            "/backup/restore-config",
+            data={"config_file": (buf, "backup.zip")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Config wiederhergestellt", html)
+        cfg = self.cfg()
+        self.assertAlmostEqual(cfg["classification"]["threshold"], 0.93)
+        self.assertEqual(cfg["frigate"]["frigate_url"], "http://restore.local:5000")
+        self.assertEqual((self.config_path.stat().st_mode & 0o777), 0o600)
+
+        before = self.config_path.read_text(encoding="utf-8")
+        resp = self.client.post(
+            "/backup/restore-config",
+            data={"config_file": (io.BytesIO(b"not: [valid"), "kaputt.yml")},
+            content_type="multipart/form-data",
+        )
+        html = resp.get_data(as_text=True)
+        self.assertIn("Wiederherstellung fehlgeschlagen", html)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_backup_maintenance_vacuum_purge_and_clear_archive(self):
+        import wamf_archive
+
+        old_day = "2020-01-01 10:00:00"
+        self._insert_detection("Turdus merula", "ev-old", old_day, 0.8)
+        self._insert_detection("Parus major", "ev-new", "2026-12-18 10:00:00", 0.9)
+        wamf_archive.save_archive_snapshot(
+            "ev-old", "Turdus merula", 0.8, old_day, "vogelhaus", b"OLD"
+        )
+        wamf_archive.save_archive_snapshot(
+            "ev-new", "Parus major", 0.9, "2026-12-18 10:00:00", "vogelhaus", b"NEW"
+        )
+        resp = self.client.post("/backup/maintenance", data={"action": "vacuum"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Datenbanken komprimiert", resp.get_data(as_text=True))
+
+        # Ohne Bestätigung wird nichts gelöscht
+        resp = self.client.post(
+            "/backup/maintenance", data={"action": "purge", "days": "30", "confirm": "0"}
+        )
+        self.assertIn("nicht bestätigt", resp.get_data(as_text=True))
+        conn = sqlite3.connect(str(self.data_db))
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0], 2)
+        conn.close()
+
+        resp = self.client.post(
+            "/backup/maintenance",
+            data={"action": "purge", "days": "30", "confirm": ["0", "1"]},
+        )
+        html = resp.get_data(as_text=True)
+        self.assertIn("Aufgeräumt", html)
+        conn = sqlite3.connect(str(self.data_db))
+        rows = conn.execute("SELECT frigate_event FROM detections").fetchall()
+        conn.close()
+        self.assertEqual(rows, [("ev-new",)])
+        self.assertIsNone(wamf_archive.get_archive_for_event("ev-old"))
+        self.assertIsNotNone(wamf_archive.get_archive_for_event("ev-new"))
+
+        resp = self.client.post(
+            "/backup/maintenance", data={"action": "clear_archive", "confirm": "0"}
+        )
+        self.assertIn("nicht bestätigt", resp.get_data(as_text=True))
+        self.assertIsNotNone(wamf_archive.get_archive_for_event("ev-new"))
+        resp = self.client.post(
+            "/backup/maintenance",
+            data={"action": "clear_archive", "confirm": ["0", "1"]},
+        )
+        self.assertIn("Archiv geleert", resp.get_data(as_text=True))
+        self.assertIsNone(wamf_archive.get_archive_for_event("ev-new"))
 
 
 if __name__ == "__main__":

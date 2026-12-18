@@ -5,6 +5,7 @@ idempotent and stored in extras.db, so restarts/upgrades do not duplicate
 alerts or snapshots.
 """
 
+import json
 import os
 import sqlite3
 import threading
@@ -452,6 +453,24 @@ def sync_homeassistant(
     return {"published": bool(ok), "signature": signature, "detail": detail}
 
 
+def _save_worker_status(summary, now=None):
+    """Store the last run summary in extras.db for the diagnostics page."""
+    conn = connect_extras()
+    try:
+        _set_meta(
+            conn,
+            "worker_status",
+            json.dumps(
+                {"last_run": _now_text(now), "summary": summary},
+                ensure_ascii=False,
+                default=str,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def run_once(cfg=None, now=None, fetch=None, sender=None, publisher=None, ha_cache=None):
     cfg = cfg if cfg is not None else load_config()
     now = _now(now)
@@ -491,6 +510,10 @@ def run_once(cfg=None, now=None, fetch=None, sender=None, publisher=None, ha_cac
             "[wamf-extras] Home-Assistant-Fehler: %s" % summary["homeassistant_error"],
             flush=True,
         )
+    try:
+        _save_worker_status(summary, now=now)
+    except Exception:
+        pass
     return summary
 
 
