@@ -156,11 +156,16 @@ _SENDERS = {
 
 
 def _header_value(value):
-    # HTTP headers must be latin-1 safe; fall back to ASCII for the title.
+    # HTTP headers must be latin-1 safe and must not start/end with whitespace
+    # or contain CR/LF (urllib3 rejects e.g. a leading space left behind after
+    # stripping an emoji from an ASCII-only fallback).
+    text = str(value).replace("\r", " ").replace("\n", " ")
     try:
-        return str(value).encode("latin-1").decode("latin-1")
+        cleaned = text.encode("latin-1").decode("latin-1")
     except Exception:
-        return str(value).encode("ascii", "ignore").decode("ascii") or "WhosAtMyFeeder"
+        cleaned = text.encode("ascii", "ignore").decode("ascii")
+    cleaned = cleaned.strip()
+    return cleaned or "WhosAtMyFeeder"
 
 
 def send_notifications(cfg, subject, message, channels=None):

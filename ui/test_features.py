@@ -470,7 +470,7 @@ class FeaturesTest(unittest.TestCase):
         }
         with mock.patch.object(wamf_notify, "requests", fake_requests):
             results = wamf_notify.send_notifications(
-                {"notifications": notif}, "Betreff", "Nachricht"
+                {"notifications": notif}, "🐦 Betreff", "Nachricht"
             )
         self.assertEqual([r["channel"] for r in results], ["ntfy", "telegram", "discord"])
         self.assertTrue(all(r["ok"] for r in results))
@@ -478,15 +478,23 @@ class FeaturesTest(unittest.TestCase):
         ntfy_url, ntfy_kw = calls[0]
         self.assertEqual(ntfy_url, "https://ntfy.sh/mein-thema")
         self.assertEqual(ntfy_kw["headers"]["Authorization"], "Bearer tok")
+        # Emoji wird für den HTTP-Header entfernt, ohne führendes Leerzeichen zu hinterlassen
         self.assertEqual(ntfy_kw["headers"]["Title"], "Betreff")
         self.assertEqual(ntfy_kw["data"], "Nachricht".encode("utf-8"))
         tg_url, tg_kw = calls[1]
         self.assertIn("botBOTTOKEN/sendMessage", tg_url)
         self.assertEqual(tg_kw["json"]["chat_id"], "123")
-        self.assertIn("Betreff", tg_kw["json"]["text"])
+        self.assertIn("🐦 Betreff", tg_kw["json"]["text"])
         discord_url, discord_kw = calls[2]
         self.assertEqual(discord_url, "https://discord.com/api/webhooks/1/2")
-        self.assertIn("Betreff", discord_kw["json"]["content"])
+        self.assertIn("🐦 Betreff", discord_kw["json"]["content"])
+        # Header-Sanitizing: Umlaute bleiben (latin-1), Emojis fliegen raus
+        self.assertEqual(
+            wamf_notify._header_value("🐦 Neue Vogelart: Grünfink"),
+            "Neue Vogelart: Grünfink",
+        )
+        self.assertEqual(wamf_notify._header_value("🐦"), "WhosAtMyFeeder")
+        self.assertEqual(wamf_notify._header_value("a\r\nb"), "a  b")
 
     def test_send_notify_http_error_reported(self):
         class Resp:
