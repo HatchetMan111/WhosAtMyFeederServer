@@ -11,6 +11,12 @@ zurück und speichert die Erkennungen in SQLite. Dazu gibt es eine Web-UI mit
 Dashboard, Tages-/Stunden-/Arten-Auswertung, Snapshots und Video-Clips (direkt aus
 Frigate).
 
+**Erweiterungen des Installers (v1.1.0):** Einstellungen, Kamera-Auswahl und
+Verbindungstest direkt in der Web-UI, Vogel-Galerie mit Vorschaubildern, lokales
+Snapshot-Archiv mit Rotation (Fallback, wenn Frigate Events löscht), Statistik-Seite
+mit CSV-Export, Benachrichtigungen (ntfy, Telegram, Discord, E-Mail; neue Art +
+Tages-/Wochenzusammenfassung), deutsche Vogelnamen und Home-Assistant-MQTT-Discovery.
+
 ## Voraussetzungen (für den Betrieb)
 
 1. **Frigate** läuft und ist vom Container aus erreichbar (Default-Port `5000`).
@@ -71,10 +77,15 @@ Am Ende bekommst du die URLs:
   Browser bearbeiten, Verbindungen testen und mit automatischem Container-Neustart
   speichern (siehe unten).
 - **🖼️ Vogel-Galerie:** `http://<LXC-IP>:7766/gallery` – Vorschau-Karten der
-  erkannten Vogelarten mit Thumbnail (live aus Frigate), Anzahl, zuletzt gesehen,
-  Score; Klick aufs Bild öffnet Schnappschuss + Video-Clip.
+  erkannten Vogelarten mit Thumbnail (bevorzugt lokales Archiv, sonst live aus
+  Frigate), Anzahl, zuletzt gesehen, Score; Klick aufs Bild öffnet Schnappschuss +
+  Video-Clip.
+- **📊 Statistik:** `http://<LXC-IP>:7766/stats` – Top-Arten, Aktivität nach
+  Tageszeit, 14-Tage-Verlauf und CSV-Export (`/stats/export.csv`).
 - **Config:** `/opt/whosatmyfeeder/config/config.yml` (im Container)
-- **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container)
+- **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container); dazu
+  `data/extras.db` (Archiv-Index, Benachrichtigungs-/Erstmeldungs-Status) und
+  `data/archive/` (lokale Snapshots)
 
 ### Optionen (hinter dem schließenden Anführungszeichen anhängen)
 
@@ -135,18 +146,33 @@ Der Installer erweitert die bestehende Flask-Web-UI um einen
   **Passwort** (das gespeicherte Passwort wird nie angezeigt; leer lassen behält es bei)
 - **🔌 Verbindungen testen:** prüft Frigate (`/api/version`, 3 s Timeout) und den
   MQTT-Broker (TCP Port 1883) direkt aus dem Container und zeigt grüne/rote Hinweise
+- **🗄️ Vogel-Archiv:** lokale Speicherung der besten Snapshots ein/aus + Größenlimit
+  in MB (älteste Bilder werden automatisch gelöscht)
+- **🔔 Benachrichtigungen:** neue-Art-Meldung aktivieren, Tages-/Wochenzusammenfassung
+  (Uhrzeit + Wochentag) und Kanäle **ntfy** (URL + optionaler Token), **Telegram**
+  (Bot-Token + Chat-ID), **Discord** (Webhook-URL) und **E-Mail** (SMTP-Host/Port/
+  Benutzer/Passwort/From/To/STARTTLS); **📨 Testnachricht senden** prüft die
+  eingegebenen Werte ohne zu speichern
+- **🇩🇪 Deutsche Vogelnamen** (an/aus) und **Home-Assistant-MQTT-Discovery**
+  (an/aus + Discovery-Prefix, Standard `homeassistant`)
 - **💾 Speichern & Neu starten:** schreibt `/opt/whosatmyfeeder/config/config.yml`
   atomar (chmod 600, Format wie der Installer – `--update`-Merge bleibt kompatibel)
   und startet den App-Container automatisch neu (Docker `restart: unless-stopped`,
   ca. 5–15 s); die Seite lädt sich danach selbst neu
-- Ungültige Eingaben (URL-Schema, Kameranamen, Threshold 0–1, fehlender Benutzername
-  bei Auth) werden mit klaren Fehlermeldungen abgefangen, ohne die Config zu ändern
+- Ungültige Eingaben (URL-Schema, Kameranamen, Threshold 0–1, Archivgröße, Uhrzeit,
+  E-Mail-Adressen, Telegram-Paar, fehlender Benutzername bei Auth) werden mit klaren
+  Fehlermeldungen abgefangen, ohne die Config zu ändern
+- Passwörter, Tokens und Webhook-URLs werden **nie** in die Seite geschrieben
+  („gespeichert“-Badge; leer lassen behält den Wert)
 - Intern bleibt der Container-Port `7766`; `main_topic`, `model` und Web-Port werden
   beim Speichern aus der bestehenden Config übernommen
 
-Die UI-Erweiterung liegt als `ui/settings_routes.py` + `ui/templates/settings.html` im
-Repo und wird beim Install/Update in den Build-Kontext (`src/`) gelegt
-(`webui.py`-Blueprint, `base.html`-Navlink, `Dockerfile`-`COPY` – idempotent gepatcht).
+Die UI-Erweiterung liegt als `ui/settings_routes.py`, `ui/wamf_*.py`,
+`ui/birdnames_de.json` und `ui/templates/{settings,gallery,stats}.html` im Repo und
+wird beim Install/Update in den Build-Kontext (`src/`) gelegt (Blueprints + Nav-Links
+in `webui.py`/`base.html`, Worker-Hook in `speciesid.py`, Namens-Hook in `queries.py`,
+`Dockerfile`-`COPY` – alles idempotent gepatcht). Bestehende Configs ohne die neuen
+Bereiche werden beim `--update` automatisch ergänzt (bestehende Werte bleiben erhalten).
 Für sehr alte Browser ohne JS zeigt die Seite nach dem Speichern einen Hinweis mit
 manueller Neu-Lade-Empfehlung.
 
@@ -157,18 +183,75 @@ Die Upstream-UI zeigt Thumbnails bereits in den Tabellen „Recent Detections“
 Zusätzlich gibt es jetzt eine visuelle **Vogel-Galerie** in der Navigation
 (🖼️ Galerie):
 
-- eine Karte pro erkannter Vogelart mit **Vorschaubild** (bester Snapshot des
-  neuesten Frigate-Events), Trivialname + wissenschaftlicher Name, „N× erkannt“,
-  zuletzt gesehen, Kamera, Score
+- eine Karte pro erkannter Vogelart mit **Vorschaubild** (bevorzugt der beste lokale
+  Archiv-Snapshot; sonst bester Snapshot des neuesten Frigate-Events), Trivialname +
+  optional englischer Untertitel + wissenschaftlicher Name, „N× erkannt“, zuletzt
+  gesehen, Kamera, Score
 - **Klick aufs Bild** öffnet den Schnappschuss und den Video-Clip direkt aus Frigate
-  (gleiche Modal-Logik wie im Dashboard); „Details“ führt zur Arten-/Datumsliste
+  (gleiche Modal-Logik wie im Dashboard); „Details“ führt zur Arten-/Datumsliste;
+  bei lokal archivierten Karten zeigt ein grünes „Archiv“-Badge den Fallback
 - **Leerer Zustand** erklärt verständlich: *„Noch keine erkannten Vögel“* – Bilder
   erscheinen automatisch, sobald Frigate ein `bird`-Event auf der ausgewählten
   Vogelhaus-Kamera über MQTT meldet; Link zu ⚙️ Einstellungen
-- Bilder werden **nicht** in der DB/Container gespeichert: Frigate liefert sie über
-  `/api/events/<event>/thumbnail.jpg` bzw. `snapshot.jpg` / `clip.mp4`; ist Frigate
-  nicht erreichbar, wird der 1×1-Platzhalter ausgeblendet (Karte bleibt mit Namen/
-  Zähler sichtbar)
+- Ist ein Snapshot lokal archiviert, liefert `/archive/<event>/snapshot.jpg` das Bild
+  direkt aus dem Container – auch wenn Frigate das Event längst gelöscht hat. Ohne
+  Archiv werden Bilder live über `/frigate/<event>/thumbnail.jpg` proxyiert; ist
+  Frigate nicht erreichbar, wird der 1×1-Platzhalter ausgeblendet (Karte bleibt mit
+  Namen/Zähler sichtbar)
+
+### 🗄️ Lokales Vogel-Archiv (Fallback + Rotation)
+
+- aktiv per Default (`archive.enabled: true`, `archive.max_mb: 200`; in `/settings`
+  einstellbar)
+- ein Hintergrund-Worker (`wamf_worker.py`, gestartet aus `speciesid.py`) holt für
+  jede neue Erkennung den Snapshot (`/api/events/<event>/snapshot.jpg?crop=1`) und
+  speichert ihn unter `/data/archive/<event>.jpg`; wird der Score eines Events höher,
+  wird das Bild aktualisiert („bester Snapshot“)
+- Metadaten/Index liegen in `/data/extras.db` (`snapshots`, `archive_attempts` …);
+  ist ein Event bei Frigate schon gelöscht (HTTP 404/410), wird es nicht endlos neu
+  versucht, bei transienten Fehlern bis zu 5 Versuche
+- Überschreitet das Archiv `max_mb`, werden die **ältesten** Bilder automatisch
+  gelöscht (Quota/Rotation); verwaiste Dateien werden aufgeräumt
+
+### 🔔 Benachrichtigungen (neue Art + Zusammenfassung)
+
+- **Neue Vogelart:** Sobald eine Art zum ersten Mal erkannt wird, wird eine
+  Nachricht mit deutschem/englischem Namen, wissenschaftlichem Namen, Zeit, Kamera
+  und Score an alle konfigurierten Kanäle gesendet. Der erste Worker-Lauf nach
+  Installation/Update baselined den Altbestand, damit keine Massenmeldungen für alte
+  Erkennungen entstehen; jede Art wird nur einmal gemeldet (Status in `extras.db`).
+- **Tages-/Wochenzusammenfassung:** zur konfigurierten Uhrzeit (Default 20:00) bzw.
+  am gewählten Wochentag mit Erkennungen insgesamt und Arten-Ranking; Versand genau
+  einmal pro Tag/Woche, keine leere Nachricht bei 0 Erkennungen.
+- **Tests:** Der Button **📨 Testnachricht senden** schickt eine Testnachricht über
+  die eingegebenen (nicht gespeicherten) Kanäle und zeigt pro Kanal Erfolg/Fehler.
+- E-Mails gehen per SMTP (Port 587 STARTTLS oder 465 SSL) mit optionalem Login.
+
+### 📊 Statistik & CSV-Export (`/stats`)
+
+- Zeitraum-Auswahl **7 Tage / 30 Tage / 90 Tage / Gesamt**
+- Kennzahlen: Erkennungen/Arten gesamt und im Zeitraum
+- **Top-Arten** mit Balken, Anzahl, zuletzt gesehen (deutscher Name + englischer
+  Untertitel + wissenschaftlicher Name)
+- **Aktivität nach Tageszeit** (0–23 Uhr) und **Verlauf der letzten 14 Tage**
+- **⬇ CSV-Export** (`/stats/export.csv`, UTF-8 mit BOM, Semikolon-getrennt für
+  deutsches Excel): Erkennungszeit, Vogelart, wissenschaftlicher Name, Score, Kamera,
+  Frigate-Event
+
+### 🇩🇪 Deutsche Vogelnamen & Home Assistant
+
+- **Deutsche Namen:** `ui/birdnames_de.json` enthält ~198 verbreitete Arten
+  (Amsel, Kohlmeise, Blaumeise, Haussperling, Rotkehlchen, Buntspecht …); bekannte
+  Arten erscheinen auf Deutsch, sonst greift der englische Name aus `birdnames.db`.
+  Umschaltbar in `/settings` (`ui.german_names`); wirkt in Galerie, Statistik,
+  Dashboard/Upstream-Tabellen (über `queries.py`-Hook) und Frigate-Sublabeln.
+- **Home-Assistant-MQTT-Discovery:** standardmäßig aktiv
+  (`homeassistant.enabled: true`, Prefix `homeassistant`). Der Worker veröffentlicht
+  Discovery + Zustände für 5 Sensoren: **Letzte Vogelart** (inkl. Attribute
+  wissenschaftlicher Name, Score, Kamera, Event), **Letzte Erkennung**, **Erkennungen
+  heute**, **Arten heute**, **Erkennungen gesamt**; Availability-Topic
+  `wamf/availability`. Sensoren erscheinen in Home Assistant automatisch (gerät
+  „WhosAtMyFeeder“). Prefix/aus in `/settings`.
 
 ## Config nachträglich ändern
 
@@ -189,8 +272,10 @@ Oder per Installer-Flags (bestehende Config wird gemerged – nur die genannten 
 ... " --update --threshold 0.8
 ```
 
-Wichtig: `--update` ohne Config-Flags lässt `config.yml` und `/data` (SQLite-DB)
-unangetastet.
+Wichtig: `--update` ohne Config-Flags lässt bestehende Werte in `config.yml` und
+`/data` (SQLite-DB, Archiv) unangetastet; fehlende neue Bereiche (`ui`, `archive`,
+`homeassistant`, `notifications`) werden idempotent ergänzt. `--update` mit
+Config-Flags erhält die Zusatz-Bereiche ebenfalls.
 
 ## Update
 
@@ -238,20 +323,23 @@ nötig (TFLite läuft auf der CPU; `num_threads=4` im Upstream-Code).
 │  docker compose (name: whosatmyfeeder):                          │
 │    whosatmyfeeder (build ./src, image whosatmyfeeder:<sha>)      │
 │      python speciesid.py (Flask-Web-UI + MQTT-Client)            │
+│        └─ wamf_worker.py (Archiv, Benachrichtigungen, HA-Thread)  │
 │      0.0.0.0:7766 → Host 0.0.0.0:<UI_PORT>                       │
 │      ./config → /config/config.yml                               │
-│      ./data   → /data/speciesid.db                               │
+│      ./data   → /data (speciesid.db, extras.db, archive/)         │
 │                                                                  │
 │  /opt/whosatmyfeeder/src        Upstream-Repo @ gepinntem Commit │
-│  /opt/whosatmyfeeder/config.yml  600 – Frigate/MQTT/Kameras       │
-│  /opt/whosatmyfeeder/data/       SQLite-DB (persistent)          │
+│  /opt/whosatmyfeeder/config.yml  600 – Frigate/MQTT/Kameras/Extras│
+│  /opt/whosatmyfeeder/data/       DB + Archiv (persistent)        │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 Ablauf: Frigate erkennt `bird` → MQTT-Event auf `<main_topic>/events` → WhosAtMyFeeder
 lädt den Snapshot (`/api/events/<id>/snapshot.jpg?crop=1`) → TFLite klassifiziert →
 bei Score > Threshold: Art in SQLite + Frigate-Sublabel (`common_name`, max. 20 Zeichen).
-Die Web-UI holt Snapshots/Clips/Thumbnails live aus Frigate.
+Die Web-UI holt Snapshots/Clips/Thumbnails live aus Frigate (oder aus dem lokalen
+Archiv); der Hintergrund-Worker archiviert Snapshots, verschickt Neue-Art-/Digest-
+Benachrichtigungen und veröffentlicht Home-Assistant-Discovery über MQTT.
 
 ## Bekannte Stolpersteine
 
@@ -302,16 +390,23 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
 ## Tests
 
 - `bash -n install/whosatmyfeeder.sh`, `shellcheck -S warning install/whosatmyfeeder.sh` – sauber
-- `bash harness/run.sh` – **282/282 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
+- `bash harness/run.sh` – **350/350 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
-  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-/Galerie-UI-
-  Patches, Fehlerketten, Status, Uninstall)
-- `python3 ui/test_settings_routes.py` – **14/14 Tests grün** (Flask-Testclient:
+  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-/Galerie-/
+  Statistik-UI-Patches, Worker-/Namen-Hooks, Config-Migration, Idempotenz, Fehlerketten,
+  Status, Uninstall)
+- `python3 ui/test_settings_routes.py` – **23/23 Tests grün** (Flask-Testclient:
   Formular/Passwort-Hiding, Validierung, Verbindungstest, atomisches Speichern,
   YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität, Frigate-
   Kamera-Abruf `/api/config` + `/api/stats`-Fallback, Checkbox-Mehrfachauswahl,
   „Kameras laden“-Button, manueller Fallback bei nicht erreichbarem Frigate,
-  Galerie-Karten/Vorschaubilder/Leerer-Zustand/DB-Fehler)
+  Galerie-Karten/Vorschaubilder/Leerer-Zustand/DB-Fehler, lokales Archiv-Fallback,
+  deutsche Namen, neue Settings-Felder/Validierung/Secret-Hiding, Testnachricht,
+  Statistik-Seite + CSV-Export)
+- `python3 ui/test_features.py` – **17/17 Tests grün** (Archiv-Speichern/Update/404/
+  Retry/Quota-Rotation/Deaktivierung, Neue-Art-Meldung mit Baseline + Einmaligkeit,
+  Tages-/Wochen-Digest ohne Doppelversand, ntfy/Telegram/Discord/E-Mail-Versand,
+  Formatter, HA-Discovery-Payloads + Publish-nur-bei-Änderung, deutsche Namen)
 - **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
   CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
   SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und

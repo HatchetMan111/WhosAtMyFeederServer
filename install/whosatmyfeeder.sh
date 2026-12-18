@@ -37,7 +37,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
+INSTALLER_VERSION="1.1.0"   # wird in --status/-Logs ausgegeben – hilft bei Fehlersuche
 APP_NAME="WhosAtMyFeeder"
 APP_SLUG="whosatmyfeeder"
 UPSTREAM_OWNER="mmcc-xx"
@@ -96,7 +96,8 @@ LOG_FILE="/tmp/${APP_SLUG}-installer-$(date +%Y%m%d-%H%M%S).log"
 # hinter dem schließenden Anführungszeichen; der Installer erkennt sie via $0-Fallback)
 # shellcheck disable=SC2016  # Absicht: Literal, das zum Ausgeben gedacht ist
 ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/install/whosatmyfeeder.sh)"'
-# Settings-UI-Erweiterung für die bestehende Web-UI (/settings) – aus diesem Repo
+# Erweiterte UI-Erweiterungen für die bestehende Web-UI (/settings, /gallery,
+# /stats, Archiv, Benachrichtigungen, deutsche Namen, HA-Discovery) – aus diesem Repo
 UI_RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui"
 
 # ── Farben & Logging ───────────────────────────────────────────────────────
@@ -768,37 +769,42 @@ if grep -q 'apt-get install ffmpeg libsm6 libxext6' "$SRC_DIR/Dockerfile" \
     sed -i 's/apt-get install ffmpeg libsm6 libxext6/apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0/' "$SRC_DIR/Dockerfile"
     echo "    Dockerfile: libgl1 + libglib2.0-0 ergänzt (OpenCV-Laufzeitabhängigkeit)"
 fi
-echo ">>> Settings-/Galerie-UI einbauen (Frigate/MQTT unter /settings, Vogel-Vorschau unter /gallery) ..."
-curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
-    "$UI_RAW_BASE/settings_routes.py" -o "$SRC_DIR/settings_routes.py" \
-    || die "Settings-UI konnte nicht geladen werden ($UI_RAW_BASE/settings_routes.py).\n  Debug: curl -fsSL $UI_RAW_BASE/settings_routes.py"
+echo ">>> Erweiterte UI einbauen (Settings, Galerie, Statistik, Archiv, Benachrichtigungen, HA) ..."
 mkdir -p "$SRC_DIR/templates"
-curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
-    "$UI_RAW_BASE/templates/settings.html" -o "$SRC_DIR/templates/settings.html" \
-    || die "Settings-Template konnte nicht geladen werden ($UI_RAW_BASE/templates/settings.html)."
-curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
-    "$UI_RAW_BASE/templates/gallery.html" -o "$SRC_DIR/templates/gallery.html" \
-    || die "Galerie-Template konnte nicht geladen werden ($UI_RAW_BASE/templates/gallery.html)."
+fetch_ui_file() {
+    local rel="$1" label="$2"
+    curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
+        "$UI_RAW_BASE/$rel" -o "$SRC_DIR/$rel" \
+        || die "${label} konnte nicht geladen werden ($UI_RAW_BASE/$rel).\n  Debug: curl -fsSL $UI_RAW_BASE/$rel"
+}
+fetch_ui_file "settings_routes.py" "Settings-UI"
+fetch_ui_file "wamf_core.py" "Erweiterungs-Kernmodul"
+fetch_ui_file "wamf_archive.py" "Archiv-Modul"
+fetch_ui_file "wamf_notify.py" "Benachrichtigungs-Modul"
+fetch_ui_file "wamf_ha.py" "Home-Assistant-Modul"
+fetch_ui_file "wamf_worker.py" "Hintergrund-Worker"
+fetch_ui_file "wamf_stats.py" "Statistik-Modul"
+fetch_ui_file "birdnames_de.json" "Deutsche Vogelnamen"
+fetch_ui_file "templates/settings.html" "Settings-Template"
+fetch_ui_file "templates/gallery.html" "Galerie-Template"
+fetch_ui_file "templates/stats.html" "Statistik-Template"
 # webui.py: Blueprints importieren und registrieren (idempotent)
 if ! grep -q 'from settings_routes import' "$SRC_DIR/webui.py"; then
-    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp, gallery_bp' "$SRC_DIR/webui.py"
+    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp, gallery_bp, stats_bp' "$SRC_DIR/webui.py"
+elif ! grep -q 'stats_bp' "$SRC_DIR/webui.py"; then
+    # Falls eine frühere Version nur settings_bp/gallery_bp importiert hat
+    sed -i -E 's/^from settings_routes import .*$/from settings_routes import settings_bp, gallery_bp, stats_bp/' "$SRC_DIR/webui.py"
 fi
-if ! grep -q 'gallery_bp' "$SRC_DIR/webui.py"; then
-    # Falls eine frühere Version nur settings_bp importiert hat
-    sed -i 's/from settings_routes import settings_bp$/from settings_routes import settings_bp, gallery_bp/' "$SRC_DIR/webui.py"
-    grep -q 'gallery_bp' "$SRC_DIR/webui.py" || die "webui.py-Patch (Galerie-Blueprint-Import) fehlgeschlagen."
-fi
-if ! grep -q 'app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"; then
-    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"
-fi
-if ! grep -q 'app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"; then
-    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"
-fi
-if ! grep -q 'app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py" \
-    || ! grep -q 'app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"; then
-    die "webui.py-Patch (Settings-/Galerie-Blueprints) fehlgeschlagen."
-fi
-# base.html: Nav-Links "Einstellungen" und "Galerie" ergänzen (idempotent)
+grep -q 'from settings_routes import settings_bp, gallery_bp, stats_bp' "$SRC_DIR/webui.py" \
+    || die "webui.py-Patch (Blueprint-Import) fehlgeschlagen."
+for bp in settings_bp gallery_bp stats_bp; do
+    if ! grep -q "app.register_blueprint($bp)" "$SRC_DIR/webui.py"; then
+        sed -i "/^app = Flask(__name__)$/a app.register_blueprint($bp)" "$SRC_DIR/webui.py"
+    fi
+    grep -q "app.register_blueprint($bp)" "$SRC_DIR/webui.py" \
+        || die "webui.py-Patch ($bp) fehlgeschlagen."
+done
+# base.html: Nav-Links "Einstellungen", "Galerie" und "Statistik" ergänzen (idempotent)
 if ! grep -q 'settings.settings' "$SRC_DIR/templates/base.html"; then
     sed -i "s|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\">|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\"><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('settings.settings') }}\">⚙️ Einstellungen</a></li>|" "$SRC_DIR/templates/base.html"
     grep -q 'settings.settings' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Einstellungen-Navlink) fehlgeschlagen."
@@ -807,12 +813,40 @@ if ! grep -q 'gallery.gallery' "$SRC_DIR/templates/base.html"; then
     sed -i "s|⚙️ Einstellungen</a></li>|⚙️ Einstellungen</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('gallery.gallery') }}\">🖼️ Galerie</a></li>|" "$SRC_DIR/templates/base.html"
     grep -q 'gallery.gallery' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Galerie-Navlink) fehlgeschlagen."
 fi
-# Dockerfile: settings_routes.py mit ins Image kopieren (idempotent)
-if ! grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile"; then
-    sed -i '/^COPY queries.py \.$/a COPY settings_routes.py .' "$SRC_DIR/Dockerfile"
-    grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile" || die "Dockerfile-Patch (settings_routes.py) fehlgeschlagen."
+if ! grep -q 'stats.stats' "$SRC_DIR/templates/base.html"; then
+    sed -i "s|🖼️ Galerie</a></li>|🖼️ Galerie</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('stats.stats') }}\">📊 Statistik</a></li>|" "$SRC_DIR/templates/base.html"
+    grep -q 'stats.stats' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Statistik-Navlink) fehlgeschlagen."
 fi
+# Dockerfile: alle Erweiterungsmodule + deutsche Namen mit ins Image kopieren (idempotent)
+for f in settings_routes.py wamf_core.py wamf_archive.py wamf_notify.py wamf_ha.py wamf_worker.py wamf_stats.py birdnames_de.json; do
+    if ! grep -q "^COPY $f \.$" "$SRC_DIR/Dockerfile"; then
+        sed -i "/^COPY queries.py \.$/a COPY $f ." "$SRC_DIR/Dockerfile"
+    fi
+    grep -q "^COPY $f \.$" "$SRC_DIR/Dockerfile" || die "Dockerfile-Patch ($f) fehlgeschlagen."
+done
+# speciesid.py: Hintergrund-Worker (Archiv, Benachrichtigungen, HA) starten (idempotent)
+if ! grep -q 'from wamf_worker import start_worker' "$SRC_DIR/speciesid.py"; then
+    sed -i '/^from queries import get_common_name$/a from wamf_worker import start_worker' "$SRC_DIR/speciesid.py"
+fi
+grep -q 'from wamf_worker import start_worker' "$SRC_DIR/speciesid.py" \
+    || die "speciesid.py-Patch (Worker-Import) fehlgeschlagen."
+if ! grep -q 'start_worker()' "$SRC_DIR/speciesid.py"; then
+    sed -i 's/^    load_config()$/    load_config()\n    start_worker()/' "$SRC_DIR/speciesid.py"
+fi
+grep -q 'start_worker()' "$SRC_DIR/speciesid.py" \
+    || die "speciesid.py-Patch (Worker-Start) fehlgeschlagen."
+# queries.py: deutsche Vogelnamen für Dashboard/Untertitel (idempotent)
+if ! grep -q 'from wamf_core import display_name' "$SRC_DIR/queries.py"; then
+    sed -i '1i from wamf_core import display_name as _wamf_display_name' "$SRC_DIR/queries.py"
+fi
+if ! grep -q '_wamf_display_name(scientific_name' "$SRC_DIR/queries.py"; then
+    sed -i 's/return result\[0\]/return _wamf_display_name(scientific_name, result[0])/' "$SRC_DIR/queries.py"
+    sed -i 's/return "No common name found\."/return _wamf_display_name(scientific_name, "No common name found.")/' "$SRC_DIR/queries.py"
+fi
+grep -q '_wamf_display_name(scientific_name, result\[0\])' "$SRC_DIR/queries.py" \
+    || die "queries.py-Patch (deutsche Namen) fehlgeschlagen."
 ok "Settings-/Galerie-UI eingebaut (/settings, /gallery)"
+ok "Statistik, Archiv, Benachrichtigungen, deutsche Namen & HA-Discovery eingebaut (/stats)"
 ok "Upstream-Quelle bereit (${REF_SHORT})"
 
 echo ">>> Config & Datenverzeichnis vorbereiten ..."
@@ -823,6 +857,49 @@ yaml_sq() {
     local s=${1//\'/\'\'}
     printf "'%s'" "$s"
 }
+
+write_default_extras() {
+    cat <<'EXTRASEOF'
+ui:
+  german_names: true
+archive:
+  enabled: true
+  max_mb: 200
+homeassistant:
+  enabled: true
+  discovery_prefix: 'homeassistant'
+notifications:
+  notify_new_species: true
+  digest: 'off'
+  digest_time: '20:00'
+  digest_weekday: 6
+  ntfy_url: ''
+  ntfy_token: ''
+  telegram_bot_token: ''
+  telegram_chat_id: ''
+  discord_webhook_url: ''
+  smtp_host: ''
+  smtp_port: 587
+  smtp_username: ''
+  smtp_password: ''
+  smtp_from: ''
+  smtp_to: ''
+  smtp_tls: true
+EXTRASEOF
+}
+
+# Bestehende Zusatz-Bereiche (ui/archive/homeassistant/notifications) beim
+# Neuschreiben der Config (--update mit Config-Flags) erhalten.
+existing_extra=""
+if [[ -f "$APP_DIR/config/config.yml" ]]; then
+    existing_extra=$(awk '
+        /^[^[:space:]#][^:]*:/ {
+            key=$1; sub(/:.*/, "", key);
+            keep = (key == "ui" || key == "archive" || key == "notifications" || key == "homeassistant");
+        }
+        keep { print }
+    ' "$APP_DIR/config/config.yml")
+fi
 
 if [[ "${WRITE_CONFIG:-0}" == "1" || ! -f "$APP_DIR/config/config.yml" ]]; then
     echo "    schreibe $APP_DIR/config/config.yml"
@@ -856,7 +933,48 @@ webui:
   port: 7766
   host: 0.0.0.0
 CFGEOF
+    if [[ -n "$existing_extra" ]]; then
+        printf '%s\n' "$existing_extra" >> "$APP_DIR/config/config.yml"
+    else
+        write_default_extras >> "$APP_DIR/config/config.yml"
+    fi
     chmod 600 "$APP_DIR/config/config.yml"
+fi
+
+# Idempotente Migration: fehlende neue Bereiche an bestehende Config anhängen
+# (z. B. nach --update ohne Config-Flags bleibt die alte Config erhalten).
+cfg_file="$APP_DIR/config/config.yml"
+if [[ -f "$cfg_file" ]]; then
+    migrated=0
+    ensure_cfg_newline() {
+        if [[ -s "$cfg_file" && -n "$(tail -c 1 "$cfg_file")" ]]; then
+            printf '\n' >> "$cfg_file"
+        fi
+    }
+    if ! grep -q '^ui:' "$cfg_file"; then
+        ensure_cfg_newline
+        printf "ui:\n  german_names: true\n" >> "$cfg_file"
+        migrated=1
+    fi
+    if ! grep -q '^archive:' "$cfg_file"; then
+        ensure_cfg_newline
+        printf "\narchive:\n  enabled: true\n  max_mb: 200\n" >> "$cfg_file"
+        migrated=1
+    fi
+    if ! grep -q '^homeassistant:' "$cfg_file"; then
+        ensure_cfg_newline
+        printf "\nhomeassistant:\n  enabled: true\n  discovery_prefix: 'homeassistant'\n" >> "$cfg_file"
+        migrated=1
+    fi
+    if ! grep -q '^notifications:' "$cfg_file"; then
+        ensure_cfg_newline
+        printf "\nnotifications:\n  notify_new_species: true\n  digest: 'off'\n  digest_time: '20:00'\n  digest_weekday: 6\n  ntfy_url: ''\n  ntfy_token: ''\n  telegram_bot_token: ''\n  telegram_chat_id: ''\n  discord_webhook_url: ''\n  smtp_host: ''\n  smtp_port: 587\n  smtp_username: ''\n  smtp_password: ''\n  smtp_from: ''\n  smtp_to: ''\n  smtp_tls: true\n" >> "$cfg_file"
+        migrated=1
+    fi
+    if [[ "$migrated" == "1" ]]; then
+        chmod 600 "$cfg_file"
+        echo "    Config um neue Bereiche ergänzt (ui, archive, homeassistant, notifications)"
+    fi
 fi
 
 echo ">>> Compose-Datei schreiben (Build aus ./src, Port ${UI_PORT}:${WEBUI_PORT}) ..."
@@ -1097,6 +1215,8 @@ print_summary() {
     echo -e "  ${GREEN}  🌐 Web-UI:    http://${ct_ip}:${UI_PORT}${NC}"
     echo -e "  ${GREEN}  ⚙️  Einstellungen: http://${ct_ip}:${UI_PORT}/settings${NC}"
     echo -e "  ${GREEN}  🖼️  Vogel-Galerie: http://${ct_ip}:${UI_PORT}/gallery${NC}"
+    echo -e "  ${GREEN}  📊 Statistik:     http://${ct_ip}:${UI_PORT}/stats${NC}"
+    echo -e "  ${GREEN}  🗄️  Archiv · 🔔 Benachrichtigungen · HA: unter ⚙️ Einstellungen${NC}"
     echo -e "  ${GREEN}  🐚 Terminal:  pct enter ${CT_ID}${NC}"
     if [[ -n "$CT_PASSWORD" ]]; then
         echo -e "  ${GREEN}  🔑 Root-PW:   ${CT_PASSWORD}${NC}"

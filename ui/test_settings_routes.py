@@ -8,6 +8,7 @@ Läuft ohne Container/Netz:
 import importlib.util
 import os
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,8 @@ import yaml
 from flask import Flask
 
 UI_DIR = Path(__file__).resolve().parent
+if str(UI_DIR) not in sys.path:
+    sys.path.insert(0, str(UI_DIR))
 
 SEED_CONFIG = """frigate:
   frigate_url: 'http://10.120.9.9:5000'
@@ -35,6 +38,31 @@ classification:
 webui:
   port: 7766
   host: 0.0.0.0
+ui:
+  german_names: false
+archive:
+  enabled: true
+  max_mb: 150
+homeassistant:
+  enabled: false
+  discovery_prefix: 'homeassistant'
+notifications:
+  notify_new_species: true
+  digest: 'off'
+  digest_time: '20:00'
+  digest_weekday: 6
+  ntfy_url: 'https://ntfy.sh/geheim-thema'
+  ntfy_token: 'ntfy-secret-token'
+  telegram_bot_token: 'tg-secret-token'
+  telegram_chat_id: '12345'
+  discord_webhook_url: 'https://discord.com/api/webhooks/secret'
+  smtp_host: ''
+  smtp_port: 587
+  smtp_username: ''
+  smtp_password: ''
+  smtp_from: ''
+  smtp_to: ''
+  smtp_tls: true
 """
 
 BASE_TEMPLATE = """<!doctype html>
@@ -57,6 +85,10 @@ class SettingsUiTest(unittest.TestCase):
         )
         (root / "templates" / "gallery.html").write_text(
             (UI_DIR / "templates" / "gallery.html").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (root / "templates" / "stats.html").write_text(
+            (UI_DIR / "templates" / "stats.html").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         (root / "templates" / "modals_and_scripts.html").write_text(
@@ -87,6 +119,9 @@ class SettingsUiTest(unittest.TestCase):
         os.environ["WAMF_CONFIG_PATH"] = str(root / "config" / "config.yml")
         os.environ["WAMF_DB_PATH"] = str(self.data_db)
         os.environ["WAMF_BIRD_DB_PATH"] = str(root / "birdnames.db")
+        os.environ["WAMF_EXTRAS_DB_PATH"] = str(root / "data" / "extras.db")
+        os.environ["WAMF_ARCHIVE_DIR"] = str(root / "data" / "archive")
+        os.environ["WAMF_GERMAN_NAMES"] = str(UI_DIR / "birdnames_de.json")
         os.environ["WAMF_DISABLE_RESTART"] = "1"
 
         spec = importlib.util.spec_from_file_location(
@@ -103,6 +138,7 @@ class SettingsUiTest(unittest.TestCase):
         app = Flask(__name__, template_folder=str(root / "templates"))
         app.register_blueprint(self.mod.settings_bp)
         app.register_blueprint(self.mod.gallery_bp)
+        app.register_blueprint(self.mod.stats_bp)
         app.add_url_rule("/", "index", lambda: "ok")
         app.add_url_rule(
             "/frigate/<frigate_event>/thumbnail.jpg",
@@ -402,6 +438,289 @@ class SettingsUiTest(unittest.TestCase):
         html = resp.get_data(as_text=True)
         self.assertIn("Datenbank konnte nicht gelesen werden", html)
         self.assertIn("Noch keine erkannten Vögel", html)
+
+    def _base_post_data(self, **overrides):
+        data = {
+            "settings_form_version": "2",
+            "action": "save",
+            "frigate_url": "http://10.120.9.9:5000",
+            "mqtt_server": "10.120.9.8",
+            "mqtt_username": "birduser",
+            "cameras": "birdcam, garden",
+            "object": "bird",
+            "threshold": "0.7",
+            "archive_enabled": ["0", "1"],
+            "archive_max_mb": "150",
+            "german_names": ["0"],
+            "ha_enabled": ["0"],
+            "ha_discovery_prefix": "homeassistant",
+            "notify_new_species": ["0", "1"],
+            "digest": "off",
+            "digest_time": "20:00",
+            "digest_weekday": "6",
+            "ntfy_url": "",
+            "ntfy_token": "",
+            "telegram_bot_token": "",
+            "telegram_chat_id": "12345",
+            "discord_webhook_url": "",
+            "smtp_host": "",
+            "smtp_port": "587",
+            "smtp_username": "",
+            "smtp_password": "",
+            "smtp_from": "",
+            "smtp_to": "",
+            "smtp_tls": ["0"],
+        }
+        data.update(overrides)
+        return data
+
+    def test_settings_form_extended_sections_and_secret_hiding(self):
+        resp = self.client.get("/settings")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        for label in (
+            "Vogel-Archiv",
+            "Archiv-Größe (MB)",
+            "Benachrichtigungen",
+            "Zusammenfassung",
+            "ntfy",
+            "Telegram Bot-Token",
+            "Discord-Webhook-URL",
+            "smtp.example.com",
+            "Deutsche Vogelnamen anzeigen",
+            "Home-Assistant-MQTT-Discovery",
+            "Testnachricht senden",
+        ):
+            self.assertIn(label, html)
+        for secret in (
+            "ntfy-secret-token",
+            "tg-secret-token",
+            "https://ntfy.sh/geheim-thema",
+            "https://discord.com/api/webhooks/secret",
+        ):
+            self.assertNotIn(secret, html)
+        self.assertIn("gespeichert", html)
+
+    def test_save_extended_settings_and_preserves_secrets(self):
+        resp = self.client.post(
+            "/settings",
+            data=self._base_post_data(
+                archive_enabled=["0", "1"],
+                archive_max_mb="321",
+                german_names=["0", "1"],
+                ha_enabled=["0", "1"],
+                ha_discovery_prefix="ha-test",
+                notify_new_species=["0", "1"],
+                digest="weekly",
+                digest_time="7:05",
+                digest_weekday="0",
+                ntfy_url="https://ntfy.sh/neu",
+                ntfy_token="",
+                telegram_bot_token="",
+                telegram_chat_id="999",
+                discord_webhook_url="",
+                smtp_host="smtp.example.com",
+                smtp_port="465",
+                smtp_username="mailer",
+                smtp_password="mail-pass",
+                smtp_from="vogel@example.com",
+                smtp_to="ich@example.com, du@example.com",
+                smtp_tls=["0"],
+            ),
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Container startet jetzt neu", html)
+        cfg = self.cfg()
+        self.assertIs(cfg["archive"]["enabled"], True)
+        self.assertEqual(cfg["archive"]["max_mb"], 321)
+        self.assertIs(cfg["ui"]["german_names"], True)
+        self.assertIs(cfg["homeassistant"]["enabled"], True)
+        self.assertEqual(cfg["homeassistant"]["discovery_prefix"], "ha-test")
+        notif = cfg["notifications"]
+        self.assertIs(notif["notify_new_species"], True)
+        self.assertEqual(notif["digest"], "weekly")
+        self.assertEqual(notif["digest_time"], "07:05")
+        self.assertEqual(notif["digest_weekday"], 0)
+        self.assertEqual(notif["ntfy_url"], "https://ntfy.sh/neu")
+        self.assertEqual(notif["ntfy_token"], "ntfy-secret-token")
+        self.assertEqual(notif["telegram_bot_token"], "tg-secret-token")
+        self.assertEqual(notif["telegram_chat_id"], "999")
+        self.assertEqual(
+            notif["discord_webhook_url"], "https://discord.com/api/webhooks/secret"
+        )
+        self.assertEqual(notif["smtp_host"], "smtp.example.com")
+        self.assertEqual(notif["smtp_port"], 465)
+        self.assertEqual(notif["smtp_password"], "mail-pass")
+        self.assertEqual(notif["smtp_to"], "ich@example.com, du@example.com")
+        self.assertIs(notif["smtp_tls"], False)
+        self.assertEqual(cfg["frigate"]["mqtt_password"], "secret-pass")
+        self.assertEqual((self.config_path.stat().st_mode & 0o777), 0o600)
+
+    def test_extended_validation_errors_keep_config(self):
+        before = self.config_path.read_text(encoding="utf-8")
+        resp = self.client.post(
+            "/settings",
+            data=self._base_post_data(
+                archive_max_mb="5",
+                ha_discovery_prefix="bad prefix!",
+                digest="monthly",
+                digest_time="25:99",
+                digest_weekday="9",
+                ntfy_url="ftp://bad",
+                discord_webhook_url="not a url",
+                smtp_host="smtp.example.com",
+                smtp_port="70000",
+                smtp_to="kein-empfaenger",
+                smtp_from="kein-absender",
+            ),
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        for msg in (
+            "Bitte korrigieren",
+            "Archiv-Größe muss",
+            "Home-Assistant-Discovery-Prefix",
+            "Zusammenfassung:",
+            "Uhrzeit der Zusammenfassung",
+            "Wochentag der Zusammenfassung",
+            "ntfy-URL muss",
+            "Discord-Webhook-URL muss",
+            "SMTP-Port muss",
+            "Empfänger-Adresse",
+            "Absender-Adresse",
+        ):
+            self.assertIn(msg, html)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+
+    def test_test_notify_action_does_not_save(self):
+        before = self.config_path.read_text(encoding="utf-8")
+        self.mod.send_notifications = mock.Mock(
+            return_value=[
+                {"channel": "ntfy", "ok": True, "error": "", "detail": "HTTP 200"}
+            ]
+        )
+        resp = self.client.post(
+            "/settings",
+            data=self._base_post_data(action="test_notify"),
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Testergebnis (nicht gespeichert)", html)
+        self.assertIn("ntfy: Testnachricht gesendet (HTTP 200)", html)
+        self.assertNotIn("Bitte korrigieren", html)
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before)
+        self.mod.send_notifications.assert_called_once()
+        call_cfg = self.mod.send_notifications.call_args[0][0]
+        self.assertEqual(call_cfg["notifications"]["ntfy_url"], "https://ntfy.sh/geheim-thema")
+        self.assertEqual(call_cfg["notifications"]["ntfy_token"], "ntfy-secret-token")
+        self.assertEqual(call_cfg["notifications"]["telegram_chat_id"], "12345")
+
+    def test_test_notify_without_channel_warns(self):
+        results = self.mod._test_notifications(
+            {}, {"notify_new_species": True, "digest": "off", "digest_time": "20:00"}
+        )
+        self.assertEqual(results[0][0], "warn")
+        self.assertIn("Kein Benachrichtigungskanal konfiguriert", results[0][1])
+
+    def test_gallery_prefers_local_archive_snapshot(self):
+        import wamf_archive
+
+        self._insert_detection("Turdus merula", "ev-best", "2026-12-17 11:30:00", 0.92)
+        wamf_archive.save_archive_snapshot(
+            "ev-best",
+            "Turdus merula",
+            0.92,
+            "2026-12-17 11:30:00",
+            "vogelhaus",
+            b"\xff\xd8JPEGDATA",
+        )
+        resp = self.client.get("/gallery")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("/archive/ev-best/snapshot.jpg", html)
+        self.assertIn(
+            "showSnapshot('/archive/ev-best/snapshot.jpg', '/frigate/ev-best/clip.mp4')",
+            html,
+        )
+        self.assertIn("Archiv", html)
+        self.assertIn("Lokales Archiv: 1 Bild(er)", html)
+        self.assertNotIn("/frigate/ev-best/thumbnail.jpg", html)
+        img = self.client.get("/archive/ev-best/snapshot.jpg")
+        self.assertEqual(img.status_code, 200)
+        self.assertEqual(img.data, b"\xff\xd8JPEGDATA")
+        self.assertTrue(img.mimetype.startswith("image/jpeg"))
+        self.assertEqual(self.client.get("/archive/unknown/snapshot.jpg").status_code, 404)
+
+    def test_gallery_german_names_toggle(self):
+        self._insert_detection("Turdus merula", "ev-ms", "2026-12-17 10:00:00", 0.9)
+        self._insert_detection("Parus major", "ev-mj", "2026-12-17 11:00:00", 0.8)
+        html = self.client.get("/gallery").get_data(as_text=True)
+        self.assertIn("Eurasian Blackbird", html)
+        self.assertNotIn("Amsel", html)
+        self.config_path.write_text(
+            self.config_path.read_text(encoding="utf-8").replace(
+                "german_names: false", "german_names: true"
+            ),
+            encoding="utf-8",
+        )
+        html = self.client.get("/gallery").get_data(as_text=True)
+        self.assertIn("Amsel", html)
+        self.assertIn("Kohlmeise", html)
+        self.assertIn("Eurasian Blackbird", html)  # englischer Untertitel bleibt sichtbar
+
+    def test_stats_page_and_csv_export(self):
+        from datetime import datetime, timedelta
+
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        conn = sqlite3.connect(str(self.data_db))
+        conn.executemany(
+            "INSERT INTO detections (detection_time, detection_index, score, display_name, "
+            "category_name, frigate_event, camera_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (today + " 10:00:00", 1, 0.92, "Turdus merula", "Turdus merula", "ev-a", "vogelhaus"),
+                (today + " 11:00:00", 2, 0.80, "Turdus merula", "Turdus merula", "ev-b", "vogelhaus"),
+                (yesterday + " 12:00:00", 3, 0.75, "Parus major", "Parus major", "ev-c", "vogelhaus"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        resp = self.client.get("/stats?days=7")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        for text in (
+            "Statistik",
+            "Erkennungen gesamt",
+            "Top-Arten",
+            "Eurasian Blackbird",
+            "Great Tit",
+            "Aktivität nach Tageszeit",
+            "Verlauf der letzten 14 Tage",
+            "CSV-Export",
+            "2×",
+        ):
+            self.assertIn(text, html)
+        csv_resp = self.client.get("/stats/export.csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertTrue(csv_resp.data.startswith(b"\xef\xbb\xbf"))
+        text = csv_resp.data.decode("utf-8-sig")
+        lines = text.strip().split("\r\n")
+        self.assertEqual(
+            lines[0],
+            "Erkennungszeit;Vogelart;Wissenschaftlicher_Name;Score;Kamera;Frigate-Event",
+        )
+        self.assertIn("Eurasian Blackbird;Turdus merula;0.920;vogelhaus;ev-a", text)
+        self.assertIn("Eurasian Blackbird;Turdus merula;0.800;vogelhaus;ev-b", text)
+        self.assertIn("Great Tit;Parus major;0.750;vogelhaus;ev-c", text)
+
+    def test_stats_empty_state(self):
+        resp = self.client.get("/stats")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Noch keine Daten für die Statistik", html)
+        self.assertIn("/settings", html)
 
 
 if __name__ == "__main__":

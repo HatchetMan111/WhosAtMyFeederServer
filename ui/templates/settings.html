@@ -53,6 +53,7 @@ Einstellungen
 {% endif %}
 
 <form method="post" action="{{ url_for('settings.settings') }}" class="card shadow-sm">
+  <input type="hidden" name="settings_form_version" value="2">
   <div class="card-body">
     <h5 class="card-title">🐦 Frigate</h5>
     <div class="mb-3">
@@ -149,10 +150,184 @@ Einstellungen
       Weitere Upstream-Werte bleiben unverändert: Main-Topic <code>{{ main_topic }}</code>,
       Modell <code>{{ model }}</code>, Web-Port <code>{{ port }}</code>.
     </div>
+
+    <hr>
+    <h5 class="card-title">🗄️ Vogel-Archiv (lokaler Fallback)</h5>
+    <div class="form-check mb-2">
+      <input type="hidden" name="archive_enabled" value="0">
+      <input class="form-check-input" type="checkbox" id="archive_enabled" name="archive_enabled" value="1"
+             {% if values.archive_enabled %}checked{% endif %}>
+      <label class="form-check-label" for="archive_enabled">
+        Erkannte Vogel-Schnappschüsse lokal speichern
+      </label>
+      <div class="form-text">
+        Frigate löscht Events nach seiner Aufbewahrungszeit – dann verschwinden auch die
+        Vorschaubilder. Ist das Archiv aktiv, speichert WhosAtMyFeeder den besten Snapshot
+        jeder Erkennung lokal und die Galerie zeigt ihn weiterhin an.
+      </div>
+    </div>
+    <div class="mb-3" style="max-width: 260px">
+      <label class="form-label" for="archive_max_mb">Archiv-Größe (MB)</label>
+      <input class="form-control" id="archive_max_mb" name="archive_max_mb" type="number"
+             min="10" max="100000" step="1" required value="{{ values.archive_max_mb }}">
+      <div class="form-text">Obergrenze; die ältesten Bilder werden automatisch gelöscht (Rotation).</div>
+    </div>
+
+    <hr>
+    <h5 class="card-title">🔔 Benachrichtigungen</h5>
+    <div class="form-check mb-2">
+      <input type="hidden" name="notify_new_species" value="0">
+      <input class="form-check-input" type="checkbox" id="notify_new_species" name="notify_new_species" value="1"
+             {% if values.notify_new_species %}checked{% endif %}>
+      <label class="form-check-label" for="notify_new_species">
+        Benachrichtigen, sobald eine neue Vogelart zum ersten Mal erkannt wird
+      </label>
+    </div>
+    <div class="row">
+      <div class="col-md-4 mb-3">
+        <label class="form-label" for="digest">Zusammenfassung</label>
+        <select class="form-select" id="digest" name="digest">
+          <option value="off" {% if values.digest == 'off' %}selected{% endif %}>Aus</option>
+          <option value="daily" {% if values.digest == 'daily' %}selected{% endif %}>Täglich</option>
+          <option value="weekly" {% if values.digest == 'weekly' %}selected{% endif %}>Wöchentlich</option>
+        </select>
+      </div>
+      <div class="col-md-4 mb-3">
+        <label class="form-label" for="digest_time">Uhrzeit (HH:MM)</label>
+        <input class="form-control" id="digest_time" name="digest_time" required
+               value="{{ values.digest_time }}" placeholder="20:00" pattern="[0-9]{1,2}:[0-9]{2}">
+      </div>
+      <div class="col-md-4 mb-3">
+        <label class="form-label" for="digest_weekday">Wochentag (wöchentlich)</label>
+        <select class="form-select" id="digest_weekday" name="digest_weekday">
+          {% set weekdays = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'] %}
+          {% for idx in range(7) %}
+          <option value="{{ idx }}" {% if values.digest_weekday|string == idx|string %}selected{% endif %}>{{ weekdays[idx] }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="ntfy_url">ntfy <span class="text-muted">(URL inkl. Thema, z. B. https://ntfy.sh/mein-vogel-thema)</span>
+        {% if values.has_ntfy_url %}<span class="badge bg-success">gespeichert</span>{% endif %}
+      </label>
+      <input class="form-control" id="ntfy_url" name="ntfy_url" type="url" value=""
+             placeholder="{{ '•••••••• (leer = unverändert)' if values.has_ntfy_url else 'https://ntfy.sh/mein-vogel-thema' }}"
+             autocomplete="off">
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="ntfy_token">ntfy-Token (optional, für geschützte Themen)
+        {% if values.has_ntfy_token %}<span class="badge bg-success">gespeichert</span>{% endif %}
+      </label>
+      <input class="form-control" id="ntfy_token" name="ntfy_token" type="password" value=""
+             placeholder="{{ '•••••••• (leer = unverändert)' if values.has_ntfy_token else 'optional' }}"
+             autocomplete="new-password">
+    </div>
+    <div class="row">
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="telegram_bot_token">Telegram Bot-Token
+          {% if values.has_telegram_bot_token %}<span class="badge bg-success">gespeichert</span>{% endif %}
+        </label>
+        <input class="form-control" id="telegram_bot_token" name="telegram_bot_token" type="password" value=""
+               placeholder="{{ '•••••••• (leer = unverändert)' if values.has_telegram_bot_token else 'von @BotFather' }}"
+               autocomplete="new-password">
+      </div>
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="telegram_chat_id">Telegram Chat-ID</label>
+        <input class="form-control" id="telegram_chat_id" name="telegram_chat_id"
+               value="{{ values.telegram_chat_id }}" placeholder="z. B. 123456789" autocomplete="off">
+      </div>
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="discord_webhook_url">Discord-Webhook-URL
+        {% if values.has_discord_webhook_url %}<span class="badge bg-success">gespeichert</span>{% endif %}
+      </label>
+      <input class="form-control" id="discord_webhook_url" name="discord_webhook_url" type="password" value=""
+             placeholder="{{ '•••••••• (leer = unverändert)' if values.has_discord_webhook_url else 'https://discord.com/api/webhooks/…' }}"
+             autocomplete="new-password">
+    </div>
+    <div class="row">
+      <div class="col-md-5 mb-3">
+        <label class="form-label" for="smtp_host">E-Mail SMTP-Host</label>
+        <input class="form-control" id="smtp_host" name="smtp_host"
+               value="{{ values.smtp_host }}" placeholder="smtp.example.com" autocomplete="off">
+      </div>
+      <div class="col-md-3 mb-3">
+        <label class="form-label" for="smtp_port">Port</label>
+        <input class="form-control" id="smtp_port" name="smtp_port" type="number" min="1" max="65535"
+               value="{{ values.smtp_port }}" placeholder="587">
+      </div>
+      <div class="col-md-4 mb-3 d-flex align-items-end">
+        <div class="form-check mb-2">
+          <input type="hidden" name="smtp_tls" value="0">
+          <input class="form-check-input" type="checkbox" id="smtp_tls" name="smtp_tls" value="1"
+                 {% if values.smtp_tls %}checked{% endif %}>
+          <label class="form-check-label" for="smtp_tls">STARTTLS verwenden</label>
+        </div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="smtp_username">SMTP-Benutzername</label>
+        <input class="form-control" id="smtp_username" name="smtp_username"
+               value="{{ values.smtp_username }}" placeholder="(optional)" autocomplete="off">
+      </div>
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="smtp_password">SMTP-Passwort
+          {% if values.has_smtp_password %}<span class="badge bg-success">gespeichert</span>{% endif %}
+        </label>
+        <input class="form-control" id="smtp_password" name="smtp_password" type="password" value=""
+               placeholder="{{ '•••••••• (leer = unverändert)' if values.has_smtp_password else 'Passwort' }}"
+               autocomplete="new-password">
+      </div>
+    </div>
+    <div class="row">
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="smtp_from">Absender (From)</label>
+        <input class="form-control" id="smtp_from" name="smtp_from" type="email"
+               value="{{ values.smtp_from }}" placeholder="vogelhaus@example.com" autocomplete="off">
+      </div>
+      <div class="col-md-6 mb-3">
+        <label class="form-label" for="smtp_to">Empfänger (kommagetrennt)</label>
+        <input class="form-control" id="smtp_to" name="smtp_to"
+               value="{{ values.smtp_to }}" placeholder="ich@example.com" autocomplete="off">
+      </div>
+    </div>
+    <div class="form-text mb-2">
+      Passwörter/Tokens/Webhook-URLs werden nie angezeigt; leer lassen behält den gespeicherten Wert.
+      „Testnachricht senden“ nutzt die eingegebenen Werte, speichert aber nichts.
+    </div>
+
+    <hr>
+    <h5 class="card-title">🇩🇪 Anzeige &amp; Home Assistant</h5>
+    <div class="form-check mb-2">
+      <input type="hidden" name="german_names" value="0">
+      <input class="form-check-input" type="checkbox" id="german_names" name="german_names" value="1"
+             {% if values.german_names %}checked{% endif %}>
+      <label class="form-check-label" for="german_names">
+        Deutsche Vogelnamen anzeigen (z. B. „Amsel“ statt „Eurasian Blackbird“)
+      </label>
+      <div class="form-text">Bekannte Arten auf Deutsch, sonst der englische Name aus der Datenbank.</div>
+    </div>
+    <div class="form-check mb-2">
+      <input type="hidden" name="ha_enabled" value="0">
+      <input class="form-check-input" type="checkbox" id="ha_enabled" name="ha_enabled" value="1"
+             {% if values.ha_enabled %}checked{% endif %}>
+      <label class="form-check-label" for="ha_enabled">
+        Home-Assistant-MQTT-Discovery veröffentlichen (Sensoren: letzte Vogelart, Erkennungen heute/gesamt)
+      </label>
+      <div class="form-text">Nutzt denselben MQTT-Broker wie Frigate; Sensoren erscheinen automatisch in Home Assistant.</div>
+    </div>
+    <div class="mb-2" style="max-width: 260px">
+      <label class="form-label" for="ha_discovery_prefix">Discovery-Prefix</label>
+      <input class="form-control" id="ha_discovery_prefix" name="ha_discovery_prefix"
+             value="{{ values.ha_discovery_prefix }}" placeholder="homeassistant">
+    </div>
   </div>
   <div class="card-footer d-flex gap-2 flex-wrap align-items-center">
     <button type="submit" name="action" value="save" class="btn btn-primary">💾 Speichern &amp; Neu starten</button>
     <button type="submit" name="action" value="test" class="btn btn-outline-secondary">🔌 Verbindungen testen</button>
+    <button type="submit" name="action" value="test_notify" class="btn btn-outline-secondary">📨 Testnachricht senden</button>
   </div>
 </form>
 

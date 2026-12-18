@@ -370,20 +370,13 @@ exit 0
 STUB
         chmod +x "$outfile"
         exit 0 ;;
-    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/settings_routes.py)
+    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/*)
         [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
-        [[ -n "$outfile" ]] || { echo "curl mock: settings_routes ohne -o" >&2; exit 1; }
-        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/settings_routes.py" "$outfile"
-        exit 0 ;;
-    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/templates/settings.html)
-        [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
-        [[ -n "$outfile" ]] || { echo "curl mock: settings.html ohne -o" >&2; exit 1; }
-        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/templates/settings.html" "$outfile"
-        exit 0 ;;
-    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/templates/gallery.html)
-        [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
-        [[ -n "$outfile" ]] || { echo "curl mock: gallery.html ohne -o" >&2; exit 1; }
-        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/templates/gallery.html" "$outfile"
+        rel="${url#https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/}"
+        case "$rel" in *..*|/*) echo "curl mock: unsicherer UI-Pfad $rel" >&2; exit 1 ;; esac
+        [[ -n "$outfile" ]] || { echo "curl mock: $rel ohne -o" >&2; exit 1; }
+        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/$rel" "$outfile" \
+            || { echo "curl mock: UI-Datei fehlt: $rel" >&2; exit 1; }
         exit 0 ;;
 esac
 
@@ -429,9 +422,35 @@ COPY static/ ./static/
 CMD python ./speciesid.py
 DF
     printf 'Flask==2.3.2\n' > "$dir/requirements.txt"
-    printf '# mock speciesid\n' > "$dir/speciesid.py"
+    cat > "$dir/speciesid.py" <<'PYSRC'
+# mock speciesid
+from queries import get_common_name
+
+
+def load_config():
+    pass
+
+
+def main():
+    load_config()
+
+
+if __name__ == '__main__':
+    main()
+PYSRC
     printf 'from flask import Flask\n\napp = Flask(__name__)\n\n@app.route("/")\ndef index():\n    return "ok"\n' > "$dir/webui.py"
-    printf '# mock queries\n' > "$dir/queries.py"
+    cat > "$dir/queries.py" <<'PYSRC'
+# mock queries
+import sqlite3
+
+
+def get_common_name(scientific_name):
+    result = None
+    if result:
+        return result[0]
+    else:
+        return "No common name found."
+PYSRC
     printf 'mock model\n' > "$dir/model.tflite"
     printf 'mock birdnames\n' > "$dir/birdnames.db"
     printf 'frigate:\n  frigate_url: http://192.168.1.75:5000\n' > "$dir/config/config.yml"
@@ -809,8 +828,10 @@ assert_docker 1 "up -d --force-recreate"
 assert_out "Upstream-Quelle bereit (${VER})"
 assert_out "Dockerfile: libgl1 + libglib2.0-0 ergänzt"
 assert_out "Settings-/Galerie-UI eingebaut (/settings, /gallery)"
+assert_out "Statistik, Archiv, Benachrichtigungen, deutsche Namen & HA-Discovery eingebaut (/stats)"
 assert_out "Einstellungen: http://$CT_IP:7766/settings"
 assert_out "Vogel-Galerie: http://$CT_IP:7766/gallery"
+assert_out "Statistik:     http://$CT_IP:7766/stats"
 assert_out "App-Image whosatmyfeeder:${VER} gebaut"
 assert_out "Service whosatmyfeeder läuft (systemctl is-active)"
 assert_out "Compose-Service läuft (whosatmyfeeder running)"
@@ -852,6 +873,14 @@ assert_fcontains "$CFG_PATH" "model: 'model.tflite'"
 assert_fcontains "$CFG_PATH" "threshold: 0.7"
 assert_fcontains "$CFG_PATH" "port: 7766"
 assert_fcontains "$CFG_PATH" "host: 0.0.0.0"
+assert_fcontains "$CFG_PATH" "ui:"
+assert_fcontains "$CFG_PATH" "german_names: true"
+assert_fcontains "$CFG_PATH" "archive:"
+assert_fcontains "$CFG_PATH" "max_mb: 200"
+assert_fcontains "$CFG_PATH" "homeassistant:"
+assert_fcontains "$CFG_PATH" "discovery_prefix: 'homeassistant'"
+assert_fcontains "$CFG_PATH" "notifications:"
+assert_fcontains "$CFG_PATH" "digest: 'off'"
 cfg_mode=$(/bin/stat -c '%a' "$CFG_PATH" 2>/dev/null || echo "?")
 if [[ "$cfg_mode" == "600" ]]; then pass "config.yml chmod 600"
 else fail "config.yml chmod 600 (ist $cfg_mode)"; fi
@@ -893,6 +922,44 @@ else fail "Nav-Link Einstellungen $div_count× eingebaut (erwartet 1)"; fi
 gdiv_count=$(/bin/grep -c "gallery.gallery" "$SRC_DIR_T/templates/base.html" || true)
 if [[ "$gdiv_count" == "1" ]]; then pass "Nav-Link Galerie genau 1× eingebaut"
 else fail "Nav-Link Galerie $gdiv_count× eingebaut (erwartet 1)"; fi
+
+t "Erweiterungen: Module, Statistik-Template, Worker-/Namens-Hooks, Nav-Link, COPY"
+assert_file "$SRC_DIR_T/wamf_core.py"
+assert_file "$SRC_DIR_T/wamf_archive.py"
+assert_file "$SRC_DIR_T/wamf_notify.py"
+assert_file "$SRC_DIR_T/wamf_ha.py"
+assert_file "$SRC_DIR_T/wamf_worker.py"
+assert_file "$SRC_DIR_T/wamf_stats.py"
+assert_file "$SRC_DIR_T/birdnames_de.json"
+assert_file "$SRC_DIR_T/templates/stats.html"
+assert_fcontains "$SRC_DIR_T/templates/stats.html" "Statistik"
+assert_fcontains "$SRC_DIR_T/templates/stats.html" "CSV-Export"
+assert_fcontains "$SRC_DIR_T/templates/settings.html" "Vogel-Archiv"
+assert_fcontains "$SRC_DIR_T/templates/settings.html" "Benachrichtigungen"
+assert_fcontains "$SRC_DIR_T/templates/settings.html" "Home-Assistant-MQTT-Discovery"
+assert_fcontains "$SRC_DIR_T/webui.py" "from settings_routes import settings_bp, gallery_bp, stats_bp"
+assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(stats_bp)"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('stats.stats')"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "📊 Statistik"
+assert_fcontains "$SRC_DIR_T/speciesid.py" "from wamf_worker import start_worker"
+assert_fcontains "$SRC_DIR_T/speciesid.py" "    start_worker()"
+assert_fcontains "$SRC_DIR_T/queries.py" "from wamf_core import display_name as _wamf_display_name"
+assert_fcontains "$SRC_DIR_T/queries.py" "return _wamf_display_name(scientific_name, result[0])"
+for f in wamf_core.py wamf_archive.py wamf_notify.py wamf_ha.py wamf_worker.py wamf_stats.py birdnames_de.json; do
+    assert_fcontains "$SRC_DIR_T/Dockerfile" "COPY $f ."
+done
+sreg_count=$(/bin/grep -c "app.register_blueprint(stats_bp)" "$SRC_DIR_T/webui.py" || true)
+if [[ "$sreg_count" == "1" ]]; then pass "Statistik-Blueprint genau 1× registriert"
+else fail "Statistik-Blueprint $sreg_count× registriert (erwartet 1)"; fi
+sdiv_count=$(/bin/grep -c "stats.stats" "$SRC_DIR_T/templates/base.html" || true)
+if [[ "$sdiv_count" == "1" ]]; then pass "Nav-Link Statistik genau 1× eingebaut"
+else fail "Nav-Link Statistik $sdiv_count× eingebaut (erwartet 1)"; fi
+sw_count=$(/bin/grep -c "start_worker()" "$SRC_DIR_T/speciesid.py" || true)
+if [[ "$sw_count" == "1" ]]; then pass "Worker-Start genau 1× in speciesid.py"
+else fail "Worker-Start $sw_count× in speciesid.py (erwartet 1)"; fi
+qname_count=$(/bin/grep -c "_wamf_display_name(scientific_name" "$SRC_DIR_T/queries.py" || true)
+if [[ "$qname_count" == "2" ]]; then pass "queries.py: beide Rückgaben auf deutsche Namen umgestellt"
+else fail "queries.py: $qname_count/2 Rückgaben umgestellt"; fi
 
 t "systemd-Unit: Restart=always + Compose-Start"
 assert_file "$UNIT_PATH"
@@ -1102,13 +1169,51 @@ assert_out "Update abgeschlossen – Config und Daten (SQLite-DB) blieben erhalt
 assert_out "Bestehende Config wurde übernommen"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY settings_routes.py ."
+assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY wamf_worker.py ."
+assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY birdnames_de.json ."
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(settings_bp)"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(gallery_bp)"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(stats_bp)"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/speciesid.py" "start_worker()"
 assert_file "$MK/opt/whosatmyfeeder/src/templates/gallery.html"
+assert_file "$MK/opt/whosatmyfeeder/src/templates/stats.html"
+assert_file "$MK/opt/whosatmyfeeder/src/wamf_worker.py"
+# Migration: alte Config (ohne neue Bereiche) bekommt die neuen Blöcke angehängt
+assert_fcontains "$CFG_PATH" "ui:"
+assert_fcontains "$CFG_PATH" "archive:"
+assert_fcontains "$CFG_PATH" "homeassistant:"
+assert_fcontains "$CFG_PATH" "notifications:"
+assert_fcontains "$CFG_PATH" "german_names: true"
+assert_fcontains "$CFG_PATH" "frigate_url: 'http://10.120.9.9:5000'"
 upd_reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
 upd_greg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
-if [[ "$upd_reg_count" == "1" && "$upd_greg_count" == "1" ]]; then pass "Update: beide Blueprints bleiben genau 1× registriert"
-else fail "Update: Blueprints settings=$upd_reg_count gallery=$upd_greg_count× registriert"; fi
+upd_sreg_count=$(/bin/grep -c "app.register_blueprint(stats_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$upd_reg_count" == "1" && "$upd_greg_count" == "1" && "$upd_sreg_count" == "1" ]]; then pass "Update: alle 3 Blueprints bleiben genau 1× registriert"
+else fail "Update: Blueprints settings=$upd_reg_count gallery=$upd_greg_count stats=$upd_sreg_count× registriert"; fi
+
+t "--update zweimal: Patches/Config-Migration bleiben idempotent"
+seed_ct
+ec=$(run_installer --update); assert_exit 0 "$ec"
+ec=$(run_installer --update); assert_exit 0 "$ec"
+for marker in '^ui:' '^archive:' '^homeassistant:' '^notifications:'; do
+    cnt=$(/bin/grep -cE "$marker" "$CFG_PATH" || true)
+    if [[ "$cnt" == "1" ]]; then pass "Config-Bereich genau 1×: $marker"
+    else fail "Config-Bereich $cnt×: $marker (erwartet 1)"; fi
+done
+tr_count=$(/bin/grep -c "app.register_blueprint(stats_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+sg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+ss_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$tr_count" == "1" && "$sg_count" == "1" && "$ss_count" == "1" ]]; then pass "Zweites Update: Blueprints weiter je 1×"
+else fail "Zweites Update: Blueprints settings=$ss_count gallery=$sg_count stats=$tr_count"; fi
+sw2_count=$(/bin/grep -c "start_worker()" "$MK/opt/whosatmyfeeder/src/speciesid.py" || true)
+if [[ "$sw2_count" == "1" ]]; then pass "Zweites Update: Worker-Start genau 1×"
+else fail "Zweites Update: Worker-Start $sw2_count×"; fi
+dn_count=$(/bin/grep -c "COPY wamf_core.py ." "$MK/opt/whosatmyfeeder/src/Dockerfile" || true)
+if [[ "$dn_count" == "1" ]]; then pass "Zweites Update: COPY wamf_core.py genau 1×"
+else fail "Zweites Update: COPY wamf_core.py $dn_count×"; fi
+mig_out=$(/bin/grep -c "Config um neue Bereiche ergänzt" "$CUR_DIR/out.log" || true)
+if [[ "$mig_out" == "0" ]]; then pass "Zweites Update: keine erneute Migration nötig"
+else fail "Zweites Update: Migration erneut gelaufen ($mig_out Log-Zeilen)"; fi
 
 t "--update --frigate-url: nur URL ändern, Rest der Config bleibt"
 seed_ct
@@ -1121,6 +1226,10 @@ assert_fcontains "$CFG_PATH" "mqtt_password: 'birdpass'"
 assert_fcontains "$CFG_PATH" "    - 'birdcam'"
 assert_fcontains "$CFG_PATH" "    - 'garden'"
 assert_fcontains "$CFG_PATH" "threshold: 0.75"
+assert_fcontains "$CFG_PATH" "ui:"
+assert_fcontains "$CFG_PATH" "archive:"
+assert_fcontains "$CFG_PATH" "homeassistant:"
+assert_fcontains "$CFG_PATH" "notifications:"
 
 t "--update --mqtt-no-auth --threshold 0.9 --cameras camA,camB"
 seed_ct

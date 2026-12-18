@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+
+{% block title %}
+Statistik
+{% endblock %}
+
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mt-3 mb-2 flex-wrap gap-2">
+  <h2 class="mb-0">📊 Statistik</h2>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('index') }}">← Dashboard</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gallery.gallery') }}">🖼️ Galerie</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('settings.settings') }}">⚙️ Einstellungen</a>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('stats.export_csv') }}">⬇ CSV-Export</a>
+  </div>
+</div>
+<p class="text-muted">
+  Übersicht über alle erkannten Vögel: Top-Arten, Aktivität nach Tageszeit und die letzten 14 Tage.
+</p>
+
+{% if db_error %}
+<div class="alert alert-danger" role="alert">
+  ✘ Datenbank konnte nicht gelesen werden: {{ db_error }}
+</div>
+{% endif %}
+
+{% if not has_data %}
+<div class="alert alert-info" role="alert">
+  🪶 <strong>Noch keine Daten für die Statistik.</strong>
+  Sobald Frigate auf deiner Vogelhaus-Kamera Vögel erkennt und über MQTT meldet,
+  erscheinen hier Auswertungen und der CSV-Export.
+  <a href="{{ url_for('settings.settings') }}">⚙️ Einstellungen prüfen</a>
+</div>
+{% else %}
+
+<div class="d-flex gap-2 flex-wrap mb-3">
+  {% for value, label in day_options %}
+  <a class="btn btn-sm {{ 'btn-primary' if days == value else 'btn-outline-secondary' }}"
+     href="{{ url_for('stats.stats', days=value) }}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Erkennungen gesamt</div>
+      <div class="fs-3 fw-bold">{{ total_all }}</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Arten gesamt</div>
+      <div class="fs-3 fw-bold">{{ species_all }}</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Erkennungen im Zeitraum</div>
+      <div class="fs-3 fw-bold">{{ total_period }}</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card shadow-sm h-100"><div class="card-body">
+      <div class="text-muted small">Arten im Zeitraum</div>
+      <div class="fs-3 fw-bold">{{ species_period }}</div>
+    </div></div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <h5 class="card-title">🏆 Top-Arten {% if days == 'all' %}(gesamt){% else %}(letzte {{ days }} Tage){% endif %}</h5>
+    {% if top_species %}
+    {% set max_top = top_species[0].count if top_species else 1 %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Vogelart</th>
+            <th scope="col" style="width: 45%">Anteil</th>
+            <th scope="col" class="text-end">Anzahl</th>
+            <th scope="col">Zuletzt</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for species in top_species %}
+          <tr>
+            <td>
+              <strong>{{ species.common_name }}</strong>
+              {% if species.english_name and species.english_name != species.common_name %}
+              <span class="text-muted small">({{ species.english_name }})</span>
+              {% endif %}
+              <div class="text-muted fst-italic small">{{ species.scientific_name }}</div>
+            </td>
+            <td>
+              <div class="progress" style="height: 14px">
+                <div class="progress-bar" role="progressbar"
+                     style="width: {{ (species.count * 100 // max_top) if max_top else 0 }}%"></div>
+              </div>
+            </td>
+            <td class="text-end fw-bold">{{ species.count }}×</td>
+            <td class="small text-muted">{{ species.last_seen }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">Keine Erkennungen im gewählten Zeitraum.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <h5 class="card-title">🕒 Aktivität nach Tageszeit {% if days == 'all' %}(gesamt){% else %}(letzte {{ days }} Tage){% endif %}</h5>
+    <div class="d-flex align-items-end justify-content-between gap-1" style="height: 170px">
+      {% for count in hourly %}
+      <div class="d-flex flex-column align-items-center flex-fill h-100 justify-content-end"
+           title="{{ loop.index0 }} Uhr: {{ count }} Erkennung(en)">
+        <div style="width: 100%; max-width: 24px; height: {{ (count * 100 // hourly_max) if hourly_max else 0 }}%; min-height: {{ 2 if count else 0 }}px; background: #0d6efd; border-radius: 3px 3px 0 0"></div>
+        <div class="text-muted" style="font-size: 10px">{{ '%02d'|format(loop.index0) }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="form-text mt-2">Uhrzeit (0–23), Balkenhöhe relativ zum aktivsten Stundenwert.</div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <h5 class="card-title">📅 Verlauf der letzten 14 Tage</h5>
+    <table class="table table-sm align-middle mb-0">
+      <tbody>
+        {% for item in daily %}
+        <tr>
+          <td style="width: 90px" class="text-muted small">{{ item.label }}</td>
+          <td>
+            <div class="progress" style="height: 16px">
+              <div class="progress-bar bg-success" role="progressbar" style="width: {{ item.pct }}%"></div>
+            </div>
+          </td>
+          <td class="text-end fw-bold" style="width: 60px">{{ item.count }}×</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% endif %}
+{% endblock %}
