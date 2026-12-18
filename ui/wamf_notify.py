@@ -160,11 +160,8 @@ def _header_value(value):
     # or contain CR/LF (urllib3 rejects e.g. a leading space left behind after
     # stripping an emoji from an ASCII-only fallback).
     text = str(value).replace("\r", " ").replace("\n", " ")
-    try:
-        cleaned = text.encode("latin-1").decode("latin-1")
-    except Exception:
-        cleaned = text.encode("ascii", "ignore").decode("ascii")
-    cleaned = cleaned.strip()
+    # Zeichen außerhalb von latin-1 (z. B. Emojis) verwerfen, Umlaute behalten
+    cleaned = text.encode("latin-1", "ignore").decode("latin-1").strip()
     return cleaned or "WhosAtMyFeeder"
 
 
