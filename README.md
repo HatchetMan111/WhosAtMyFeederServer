@@ -331,6 +331,13 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   `- 'vogelhaus'` (andere Frigate-Kameras bleiben unberührt), Auto-Restart grün;
   „Verbindungen testen“ meldet Frigate HTTP 200 / MQTT nicht erreichbar korrekt;
   ohne erreichbares Frigate erscheint das manuelle Komma-Eingabefeld mit Hinweis.
+  **Vogel-Galerie live getestet** (`--update` mit Commit `d0db2d6`): `/gallery` HTTP 200
+  mit Empty-State „Noch keine erkannten Vögel“ und Nav-Link 🖼️ Galerie im Dashboard;
+  mit temporärem Mock-Frigate + zwei Test-Detections (Amsel, Kohlmeise) zeigt die
+  Galerie 2 Karten mit „Eurasian Blackbird“/„Great Tit“, „2× erkannt“,
+  `/frigate/test-event-N/thumbnail.jpg`, Details-Link und Klick-Modal; der
+  Thumbnail-Proxy liefert `HTTP 200 image/png` (95 Bytes) aus dem Mock-Frigate;
+  Test-Detections + Mock entfernt → DB wieder 0 Erkennungen, Empty-State wieder da.
 
 ## Lizenz
 
