@@ -508,6 +508,43 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   Leerzeichen nach Emoji-Strip (`InvalidHeader`, `e193ac1`) und Digest-State bei
   leerem Tag fälschlich als erledigt markiert (`859ff06`, jetzt wird bei späteren
   Erkennungen am selben Tag nachgesendet).
+  **v1.2.0 live getestet (2026-12-18, CT 203, Commit `b1c9da4`):** `--update` lädt
+  die neuen Module/Templates und patcht Web-UI, `base.html`-Navigation und Dockerfile;
+  `/diagnose`, `/backup`, `/gallery` und `/stats` sind HTTP 200, die Nav-Links
+  Diagnose/Backup vorhanden, die bestehende Config/DB bleibt erhalten. Zunächst wird
+  das Original-Backup über `/backup/download?archive=1` geladen (ZIP mit `config.yml`,
+  `speciesid.db`, `extras.db`, `README.txt`, `manifest.json`). Mit temporärem Mock-
+  Frigate (:5000) und Mock-MQTT-Broker (:1883) auf dem PVE-Host wird die Config per
+  `/settings` auf die Mocks umgestellt (Auto-Restart). Fünf Test-Detections (Amsel mit
+  zwei Zeitpunkten inkl. 10 Tage alt, Kohlmeise auf `garten`, Blaumeise, Elster
+  45 Tage alt) werden eingefügt; der Worker archiviert die Snapshots und schreibt
+  `worker_status` in `meta`. **Diagnose:** `/diagnose` zeigt Config ohne Secrets und
+  Worker-Status; „Systemschnellcheck“ meldet Frigate `0.14.1-mock` erreichbar,
+  2 Frigate-Kameras inkl. konfigurierter `b1p_hof`, MQTT-Broker TCP erreichbar,
+  lokales Archiv aktiv und DB lesbar; „Letzte Frigate-Events“ markiert `mock-frig-1`
+  als „passt“ und `mock-frig-2` (Kamera `garten`) bzw. `mock-frig-3` (Objekt `cat`)
+  als „passt nicht“; der MQTT-Mitschnitt empfängt 3 Events auf `frigate/events`,
+  davon 1 passend (`sniff-ok-1`), und klassifiziert die beiden anderen korrekt als
+  ignoriert (Kamera nicht in `frigate.camera`; Objekt `person` ist nicht `bird`).
+  **Galerie:** 4 Artenkarten mit deutschen Namen + Archiv-Badge; `?q=Amsel` zeigt nur
+  Amsel, `?q=Turdus` findet über den wissenschaftlichen Namen, `?camera=garten` nur
+  die Kohlmeise, `?days=7` blendet die alte Elster aus, unbekannter Suchbegriff zeigt
+  den gefilterten Empty-State; `/gallery/species?scientific=Turdus%20merula` zeigt
+  den Verlauf mit 2 Events, ohne Parameter 404, `/archive/test-event-ams/snapshot.jpg`
+  liefert HTTP 200 `image/jpeg`, unbekanntes Event 404. **Backup/Wartung:**
+  `/backup/download?archive=1` liefert ZIP mit 5 Archivbildern, SQLite-Backups,
+  Config, README und manifest (5 Erkennungen, 4 Arten, 5 Snapshots), `archive=0`
+  enthält keine Archivdateien; VACUUM meldet beide DBs komprimiert; Purge ohne
+  Bestätigung wird abgelehnt, mit Bestätigung (30 Tage) werden 1 Erkennung + 1
+  Archivbild (Elster) gelöscht; „Archiv leeren“ ohne Bestätigung abgelehnt, mit
+  Bestätigung werden 4 Dateien gelöscht (`snapshots`/`archive_attempts` 0, Ordner
+  leer). **Config-Restore:** ungültige Datei zeigt Fehlermeldung; Upload des
+  Original-Backup-ZIPs über `/backup/restore-config` stellt die Config wieder her
+  (`Config wiederhergestellt … Container startet jetzt neu`, Container-Neustart,
+  44 Zeilen identisch zum Original, Rechte 600, `/diagnose` wieder mit Original-
+  Frigate-URL). Danach Testdaten/Extras/Archiv entfernt, Mocks gestoppt: 0
+  Erkennungen, leere Extras-Tabellen, Worker-Status mit 0-Aktivität, alle Seiten
+  HTTP 200, Galerie zeigt wieder „Noch keine erkannten Vögel.“.
 
 ## Lizenz
 
