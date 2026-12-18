@@ -403,13 +403,27 @@ class FeaturesTest(unittest.TestCase):
         self.assertIsNone(
             wamf_worker.maybe_send_digest(cfg, now=datetime(2026, 12, 18, 21, 0), sender=sender)
         )
-        # Nächster Tag ohne Erkennungen → kein Versand, aber Zustand markiert
+        # Nächster Tag ohne Erkennungen → kein Versand und noch nicht als erledigt
+        # markiert; kommen später am Tag Erkennungen dazu, wird nachgesendet.
         result = wamf_worker.maybe_send_digest(
             cfg, now=datetime(2026, 12, 19, 20, 30), sender=sender
         )
         self.assertFalse(result["sent"])
         self.assertEqual(result["reason"], "keine Erkennungen im Zeitraum")
         self.assertEqual(len(sent), 1)
+        self.insert("Turdus merula", "ev-next", "2026-12-19 21:00:00", 0.8)
+        result = wamf_worker.maybe_send_digest(
+            cfg, now=datetime(2026, 12, 19, 21, 15), sender=sender
+        )
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Tageszusammenfassung 19.12.2026", sent[1][0])
+        # Danach ist der Tag erledigt
+        self.assertIsNone(
+            wamf_worker.maybe_send_digest(cfg, now=datetime(2026, 12, 19, 21, 30), sender=sender)
+        )
+        self.assertEqual(len(sent), 2)
 
     def test_weekly_digest_on_configured_weekday(self):
         fixed = datetime(2026, 12, 18, 20, 30)

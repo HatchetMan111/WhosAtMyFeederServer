@@ -387,12 +387,9 @@ def maybe_send_digest(cfg=None, now=None, sender=None):
                 count = int(count or 0)
                 total += count
                 species_counts.append((display_name(scientific, cfg=cfg), count))
-        extras.execute(
-            "INSERT OR REPLACE INTO digest_state (key, value) VALUES (?, ?)",
-            (bounds["state_key"], bounds["period_key"]),
-        )
-        extras.commit()
         if total == 0:
+            # Noch keine Erkennungen im Zeitraum: nicht als "erledigt" markieren,
+            # damit spätere Erkennungen am selben Tag noch eine Zusammenfassung auslösen.
             return {"sent": False, "reason": "keine Erkennungen im Zeitraum", "total": 0}
         channels = configured_channels(notif)
         if not channels:
@@ -418,6 +415,10 @@ def maybe_send_digest(cfg=None, now=None, sender=None):
                 }
             ]
         results = results or []
+        extras.execute(
+            "INSERT OR REPLACE INTO digest_state (key, value) VALUES (?, ?)",
+            (bounds["state_key"], bounds["period_key"]),
+        )
         _log_notification(extras, "digest_" + bounds["kind"], subject, results, now=now)
         extras.commit()
         return {
