@@ -433,6 +433,26 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
   `/frigate/test-event-N/thumbnail.jpg`, Details-Link und Klick-Modal; der
   Thumbnail-Proxy liefert `HTTP 200 image/png` (95 Bytes) aus dem Mock-Frigate;
   Test-Detections + Mock entfernt → DB wieder 0 Erkennungen, Empty-State wieder da.
+  **Top-3-Features live getestet (v1.1.0, 2026-12-18):** `--update` migriert die
+  bestehende Config (`ui`, `archive`, `homeassistant`, `notifications` ergänzt, alte
+  Werte inkl. Frigate-URL/MQTT erhalten); `/stats` + `/stats/export.csv` HTTP 200,
+  Nav-Links Einstellungen/Galerie/Statistik vorhanden, Worker startet im Container.
+  Mit temporären Mock-Diensten auf dem PVE-Host (Frigate :5000, MQTT :1883, ntfy :5051):
+  `/settings`-Save (Mock-URLs, daily Digest 00:00) schreibt die neue Config atomar
+  und startet den Container neu; Worker archiviert 2 Snapshots (`/data/archive/
+  test-event-*.jpg`), veröffentlicht HA-Discovery (5 Sensoren + Availability,
+  Zustände) an den Mock-Broker und sendet 2 Neue-Art-Meldungen (Amsel, Kohlmeise)
+  plus Tageszusammenfassung (2 Arten) per ntfy; dritte Art (Blaumeise) → dritte
+  Neue-Art-Meldung, Digest bleibt bei genau 1; Galerie zeigt 3 Karten mit deutschen
+  Namen, „Archiv“-Badge und `/archive/.../snapshot.jpg` (HTTP 200 `image/jpeg`),
+  auch nach Stoppen des Mock-Frigate (Fallback); Dashboard zeigt deutsche Namen,
+  CSV enthält die 3 Testzeilen, Settings zeigt „gespeichert“ und versteckt die
+  ntfy-URL. Danach Config/DB/Extras wiederhergestellt: 0 Erkennungen, 0 Archiv-
+  Dateien, 0 `first_seen`/`notify_log`/`snapshots`, Galerie/Statistik wieder
+  Empty-State. Live gefundene und gefixte Bugs: ntfy-`Title`-Header mit führendem
+  Leerzeichen nach Emoji-Strip (`InvalidHeader`, `e193ac1`) und Digest-State bei
+  leerem Tag fälschlich als erledigt markiert (`859ff06`, jetzt wird bei späteren
+  Erkennungen am selben Tag nachgesendet).
 
 ## Lizenz
 
