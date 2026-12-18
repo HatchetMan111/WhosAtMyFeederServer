@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import socket
+import sqlite3
 import threading
 from pathlib import Path
 from urllib.parse import urlparse
@@ -28,10 +29,17 @@ except Exception:  # pragma: no cover - requests is an upstream dependency
     requests = None
 
 settings_bp = Blueprint("settings", __name__)
+gallery_bp = Blueprint("gallery", __name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = Path(
     os.environ.get("WAMF_CONFIG_PATH", str(BASE_DIR / "config" / "config.yml"))
+)
+DATA_DB_PATH = Path(
+    os.environ.get("WAMF_DB_PATH", str(BASE_DIR / "data" / "speciesid.db"))
+)
+BIRD_DB_PATH = Path(
+    os.environ.get("WAMF_BIRD_DB_PATH", str(BASE_DIR / "birdnames.db"))
 )
 
 
@@ -397,4 +405,82 @@ def settings():
         model=str(classification.get("model", "model.tflite")),
         port=webui.get("port", 7766),
         main_topic=str(frigate.get("main_topic", "frigate")),
+    )
+
+
+def _common_name_for(scientific_name, cache):
+    if scientific_name in cache:
+        return cache[scientific_name]
+    name = scientific_name
+    if BIRD_DB_PATH.exists():
+        try:
+            conn = sqlite3.connect(str(BIRD_DB_PATH))
+            try:
+                row = conn.execute(
+                    "SELECT common_name FROM birdnames WHERE scientific_name = ?",
+                    (scientific_name,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row[0]:
+                name = str(row[0])
+        except Exception:
+            pass
+    cache[scientific_name] = name
+    return name
+
+
+def _load_gallery_items(limit=60):
+    """One gallery card per detected species, with the latest Frigate event thumbnail."""
+    if not DATA_DB_PATH.exists():
+        return [], 0, None
+    try:
+        conn = sqlite3.connect(str(DATA_DB_PATH))
+        conn.row_factory = sqlite3.Row
+        try:
+            total = int(conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0])
+            species_rows = conn.execute(
+                "SELECT display_name, COUNT(*) AS total, MAX(detection_time) AS last_seen "
+                "FROM detections GROUP BY display_name ORDER BY last_seen DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            cache = {}
+            items = []
+            for row in species_rows:
+                display_name = str(row["display_name"])
+                latest = conn.execute(
+                    "SELECT frigate_event, detection_time, score, camera_name FROM detections "
+                    "WHERE display_name = ? ORDER BY detection_time DESC, score DESC LIMIT 1",
+                    (display_name,),
+                ).fetchone()
+                if latest is None:
+                    continue
+                last_seen = str(row["last_seen"] or latest["detection_time"] or "")
+                items.append(
+                    {
+                        "scientific_name": display_name,
+                        "common_name": _common_name_for(display_name, cache),
+                        "total": int(row["total"]),
+                        "last_seen": last_seen,
+                        "last_date": last_seen[:10] if len(last_seen) >= 10 else last_seen,
+                        "frigate_event": str(latest["frigate_event"]),
+                        "score": float(latest["score"]) if latest["score"] is not None else 0.0,
+                        "camera_name": str(latest["camera_name"] or ""),
+                    }
+                )
+        finally:
+            conn.close()
+        return items, total, None
+    except Exception as exc:
+        return [], 0, str(exc)
+
+
+@gallery_bp.route("/gallery")
+def gallery():
+    items, total, error = _load_gallery_items()
+    return render_template(
+        "gallery.html",
+        items=items,
+        total_detections=total,
+        db_error=error,
     )

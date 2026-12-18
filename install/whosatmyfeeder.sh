@@ -768,7 +768,7 @@ if grep -q 'apt-get install ffmpeg libsm6 libxext6' "$SRC_DIR/Dockerfile" \
     sed -i 's/apt-get install ffmpeg libsm6 libxext6/apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0/' "$SRC_DIR/Dockerfile"
     echo "    Dockerfile: libgl1 + libglib2.0-0 ergänzt (OpenCV-Laufzeitabhängigkeit)"
 fi
-echo ">>> Einstellungen-UI einbauen (Frigate/MQTT per Weboberfläche unter /settings) ..."
+echo ">>> Settings-/Galerie-UI einbauen (Frigate/MQTT unter /settings, Vogel-Vorschau unter /gallery) ..."
 curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
     "$UI_RAW_BASE/settings_routes.py" -o "$SRC_DIR/settings_routes.py" \
     || die "Settings-UI konnte nicht geladen werden ($UI_RAW_BASE/settings_routes.py).\n  Debug: curl -fsSL $UI_RAW_BASE/settings_routes.py"
@@ -776,23 +776,43 @@ mkdir -p "$SRC_DIR/templates"
 curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
     "$UI_RAW_BASE/templates/settings.html" -o "$SRC_DIR/templates/settings.html" \
     || die "Settings-Template konnte nicht geladen werden ($UI_RAW_BASE/templates/settings.html)."
-# webui.py: Blueprint importieren und registrieren (idempotent)
-if ! grep -q 'settings_routes' "$SRC_DIR/webui.py"; then
-    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp' "$SRC_DIR/webui.py"
-    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"
-    grep -q 'settings_routes' "$SRC_DIR/webui.py" || die "webui.py-Patch (Settings-Blueprint) fehlgeschlagen."
+curl -fsSL --retry 3 -H 'Cache-Control: no-cache' \
+    "$UI_RAW_BASE/templates/gallery.html" -o "$SRC_DIR/templates/gallery.html" \
+    || die "Galerie-Template konnte nicht geladen werden ($UI_RAW_BASE/templates/gallery.html)."
+# webui.py: Blueprints importieren und registrieren (idempotent)
+if ! grep -q 'from settings_routes import' "$SRC_DIR/webui.py"; then
+    sed -i '/^app = Flask(__name__)$/i from settings_routes import settings_bp, gallery_bp' "$SRC_DIR/webui.py"
 fi
-# base.html: Nav-Link "Einstellungen" ergänzen (idempotent)
+if ! grep -q 'gallery_bp' "$SRC_DIR/webui.py"; then
+    # Falls eine frühere Version nur settings_bp importiert hat
+    sed -i 's/from settings_routes import settings_bp$/from settings_routes import settings_bp, gallery_bp/' "$SRC_DIR/webui.py"
+    grep -q 'gallery_bp' "$SRC_DIR/webui.py" || die "webui.py-Patch (Galerie-Blueprint-Import) fehlgeschlagen."
+fi
+if ! grep -q 'app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"; then
+    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py"
+fi
+if ! grep -q 'app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"; then
+    sed -i '/^app = Flask(__name__)$/a app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"
+fi
+if ! grep -q 'app.register_blueprint(settings_bp)' "$SRC_DIR/webui.py" \
+    || ! grep -q 'app.register_blueprint(gallery_bp)' "$SRC_DIR/webui.py"; then
+    die "webui.py-Patch (Settings-/Galerie-Blueprints) fehlgeschlagen."
+fi
+# base.html: Nav-Links "Einstellungen" und "Galerie" ergänzen (idempotent)
 if ! grep -q 'settings.settings' "$SRC_DIR/templates/base.html"; then
     sed -i "s|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\">|<ul class=\"navbar-nav me-auto mb-2 mb-lg-0\"><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('settings.settings') }}\">⚙️ Einstellungen</a></li>|" "$SRC_DIR/templates/base.html"
     grep -q 'settings.settings' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Einstellungen-Navlink) fehlgeschlagen."
+fi
+if ! grep -q 'gallery.gallery' "$SRC_DIR/templates/base.html"; then
+    sed -i "s|⚙️ Einstellungen</a></li>|⚙️ Einstellungen</a></li><li class=\"nav-item\"><a class=\"nav-link\" href=\"{{ url_for('gallery.gallery') }}\">🖼️ Galerie</a></li>|" "$SRC_DIR/templates/base.html"
+    grep -q 'gallery.gallery' "$SRC_DIR/templates/base.html" || die "base.html-Patch (Galerie-Navlink) fehlgeschlagen."
 fi
 # Dockerfile: settings_routes.py mit ins Image kopieren (idempotent)
 if ! grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile"; then
     sed -i '/^COPY queries.py \.$/a COPY settings_routes.py .' "$SRC_DIR/Dockerfile"
     grep -q 'COPY settings_routes.py' "$SRC_DIR/Dockerfile" || die "Dockerfile-Patch (settings_routes.py) fehlgeschlagen."
 fi
-ok "Einstellungen-UI eingebaut (/settings)"
+ok "Settings-/Galerie-UI eingebaut (/settings, /gallery)"
 ok "Upstream-Quelle bereit (${REF_SHORT})"
 
 echo ">>> Config & Datenverzeichnis vorbereiten ..."
@@ -1076,6 +1096,7 @@ print_summary() {
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════════════${NC}"
     echo -e "  ${GREEN}  🌐 Web-UI:    http://${ct_ip}:${UI_PORT}${NC}"
     echo -e "  ${GREEN}  ⚙️  Einstellungen: http://${ct_ip}:${UI_PORT}/settings${NC}"
+    echo -e "  ${GREEN}  🖼️  Vogel-Galerie: http://${ct_ip}:${UI_PORT}/gallery${NC}"
     echo -e "  ${GREEN}  🐚 Terminal:  pct enter ${CT_ID}${NC}"
     if [[ -n "$CT_PASSWORD" ]]; then
         echo -e "  ${GREEN}  🔑 Root-PW:   ${CT_PASSWORD}${NC}"

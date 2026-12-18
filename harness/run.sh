@@ -380,6 +380,11 @@ STUB
         [[ -n "$outfile" ]] || { echo "curl mock: settings.html ohne -o" >&2; exit 1; }
         cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/templates/settings.html" "$outfile"
         exit 0 ;;
+    https://raw.githubusercontent.com/HatchetMan111/WhosAtMyFeederServer/main/ui/templates/gallery.html)
+        [[ -f "$HS/ui_fetch_fail" ]] && { echo "curl mock: UI-Download fehlgeschlagen" >&2; exit 22; }
+        [[ -n "$outfile" ]] || { echo "curl mock: gallery.html ohne -o" >&2; exit 1; }
+        cp "/home/phil/Proxmox-Scripts/WhosAtMyFeeder-Proxmox/ui/templates/gallery.html" "$outfile"
+        exit 0 ;;
 esac
 
 # Health-/HTTP-Checks (Web-UI; 2xx/3xx zählen beide als "antwortet")
@@ -803,8 +808,9 @@ assert_docker 1 "build"
 assert_docker 1 "up -d --force-recreate"
 assert_out "Upstream-Quelle bereit (${VER})"
 assert_out "Dockerfile: libgl1 + libglib2.0-0 ergänzt"
-assert_out "Einstellungen-UI eingebaut (/settings)"
+assert_out "Settings-/Galerie-UI eingebaut (/settings, /gallery)"
 assert_out "Einstellungen: http://$CT_IP:7766/settings"
+assert_out "Vogel-Galerie: http://$CT_IP:7766/gallery"
 assert_out "App-Image whosatmyfeeder:${VER} gebaut"
 assert_out "Service whosatmyfeeder läuft (systemctl is-active)"
 assert_out "Compose-Service läuft (whosatmyfeeder running)"
@@ -854,26 +860,39 @@ t "Dockerfile-Patch: OpenCV-Laufzeit libgl1 + libglib2.0-0 ergänzt (idempotent)
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
 assert_no_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "libgl1 libglib2.0-0 libgl1"
 
-t "Settings-UI: Dateien, Blueprint-Registrierung, Nav-Link, Dockerfile-COPY"
+t "Settings-/Galerie-UI: Dateien, Blueprint-Registrierung, Nav-Links, Dockerfile-COPY"
 SRC_DIR_T="$MK/opt/whosatmyfeeder/src"
 assert_file "$SRC_DIR_T/settings_routes.py"
 assert_file "$SRC_DIR_T/templates/settings.html"
+assert_file "$SRC_DIR_T/templates/gallery.html"
 assert_fcontains "$SRC_DIR_T/settings_routes.py" '@settings_bp.route("/settings"'
+assert_fcontains "$SRC_DIR_T/settings_routes.py" '@gallery_bp.route("/gallery"'
 assert_fcontains "$SRC_DIR_T/settings_routes.py" "WAMF_DISABLE_RESTART"
 assert_fcontains "$SRC_DIR_T/templates/settings.html" "Speichern &amp; Neu starten"
 assert_fcontains "$SRC_DIR_T/templates/settings.html" "Verbindungen testen"
-assert_fcontains "$SRC_DIR_T/webui.py" "from settings_routes import settings_bp"
+assert_fcontains "$SRC_DIR_T/templates/gallery.html" "Vogel-Galerie"
+assert_fcontains "$SRC_DIR_T/templates/gallery.html" "Noch keine erkannten Vögel"
+assert_fcontains "$SRC_DIR_T/webui.py" "from settings_routes import settings_bp, gallery_bp"
 assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(settings_bp)"
+assert_fcontains "$SRC_DIR_T/webui.py" "app.register_blueprint(gallery_bp)"
 assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('settings.settings')"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "url_for('gallery.gallery')"
 assert_fcontains "$SRC_DIR_T/templates/base.html" "⚙️ Einstellungen"
+assert_fcontains "$SRC_DIR_T/templates/base.html" "🖼️ Galerie"
 assert_fcontains "$SRC_DIR_T/Dockerfile" "COPY settings_routes.py ."
-# Idempotenz: genau eine Registrierung
+# Idempotenz: genau eine Registrierung je Blueprint
 reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$SRC_DIR_T/webui.py" || true)
-if [[ "$reg_count" == "1" ]]; then pass "Blueprint genau 1× registriert"
-else fail "Blueprint $reg_count× registriert (erwartet 1)"; fi
+if [[ "$reg_count" == "1" ]]; then pass "Settings-Blueprint genau 1× registriert"
+else fail "Settings-Blueprint $reg_count× registriert (erwartet 1)"; fi
+greg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$SRC_DIR_T/webui.py" || true)
+if [[ "$greg_count" == "1" ]]; then pass "Galerie-Blueprint genau 1× registriert"
+else fail "Galerie-Blueprint $greg_count× registriert (erwartet 1)"; fi
 div_count=$(/bin/grep -c "settings.settings" "$SRC_DIR_T/templates/base.html" || true)
-if [[ "$div_count" == "1" ]]; then pass "Nav-Link genau 1× eingebaut"
-else fail "Nav-Link $div_count× eingebaut (erwartet 1)"; fi
+if [[ "$div_count" == "1" ]]; then pass "Nav-Link Einstellungen genau 1× eingebaut"
+else fail "Nav-Link Einstellungen $div_count× eingebaut (erwartet 1)"; fi
+gdiv_count=$(/bin/grep -c "gallery.gallery" "$SRC_DIR_T/templates/base.html" || true)
+if [[ "$gdiv_count" == "1" ]]; then pass "Nav-Link Galerie genau 1× eingebaut"
+else fail "Nav-Link Galerie $gdiv_count× eingebaut (erwartet 1)"; fi
 
 t "systemd-Unit: Restart=always + Compose-Start"
 assert_file "$UNIT_PATH"
@@ -1084,9 +1103,12 @@ assert_out "Bestehende Config wurde übernommen"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "apt-get install ffmpeg libsm6 libxext6 libgl1 libglib2.0-0"
 assert_fcontains "$MK/opt/whosatmyfeeder/src/Dockerfile" "COPY settings_routes.py ."
 assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(settings_bp)"
+assert_fcontains "$MK/opt/whosatmyfeeder/src/webui.py" "app.register_blueprint(gallery_bp)"
+assert_file "$MK/opt/whosatmyfeeder/src/templates/gallery.html"
 upd_reg_count=$(/bin/grep -c "app.register_blueprint(settings_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
-if [[ "$upd_reg_count" == "1" ]]; then pass "Update: Blueprint bleibt genau 1× registriert"
-else fail "Update: Blueprint $upd_reg_count× registriert"; fi
+upd_greg_count=$(/bin/grep -c "app.register_blueprint(gallery_bp)" "$MK/opt/whosatmyfeeder/src/webui.py" || true)
+if [[ "$upd_reg_count" == "1" && "$upd_greg_count" == "1" ]]; then pass "Update: beide Blueprints bleiben genau 1× registriert"
+else fail "Update: Blueprints settings=$upd_reg_count gallery=$upd_greg_count× registriert"; fi
 
 t "--update --frigate-url: nur URL ändern, Rest der Config bleibt"
 seed_ct

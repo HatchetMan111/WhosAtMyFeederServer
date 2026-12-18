@@ -70,6 +70,9 @@ Am Ende bekommst du die URLs:
   Frigate-URL, MQTT-Server/Auth/Zugangsdaten, Kameras, Objekt und Threshold bequem im
   Browser bearbeiten, Verbindungen testen und mit automatischem Container-Neustart
   speichern (siehe unten).
+- **🖼️ Vogel-Galerie:** `http://<LXC-IP>:7766/gallery` – Vorschau-Karten der
+  erkannten Vogelarten mit Thumbnail (live aus Frigate), Anzahl, zuletzt gesehen,
+  Score; Klick aufs Bild öffnet Schnappschuss + Video-Clip.
 - **Config:** `/opt/whosatmyfeeder/config/config.yml` (im Container)
 - **Daten:** `/opt/whosatmyfeeder/data/speciesid.db` (SQLite, im Container)
 
@@ -146,6 +149,26 @@ Repo und wird beim Install/Update in den Build-Kontext (`src/`) gelegt
 (`webui.py`-Blueprint, `base.html`-Navlink, `Dockerfile`-`COPY` – idempotent gepatcht).
 Für sehr alte Browser ohne JS zeigt die Seite nach dem Speichern einen Hinweis mit
 manueller Neu-Lade-Empfehlung.
+
+### 🖼️ Vogel-Galerie (`/gallery`) – Vorschau-Bilder der erkannten Vögel
+
+Die Upstream-UI zeigt Thumbnails bereits in den Tabellen „Recent Detections“,
+„By Hour“ und „By Species“ (live von Frigate proxyiert, nicht lokal gespeichert).
+Zusätzlich gibt es jetzt eine visuelle **Vogel-Galerie** in der Navigation
+(🖼️ Galerie):
+
+- eine Karte pro erkannter Vogelart mit **Vorschaubild** (bester Snapshot des
+  neuesten Frigate-Events), Trivialname + wissenschaftlicher Name, „N× erkannt“,
+  zuletzt gesehen, Kamera, Score
+- **Klick aufs Bild** öffnet den Schnappschuss und den Video-Clip direkt aus Frigate
+  (gleiche Modal-Logik wie im Dashboard); „Details“ führt zur Arten-/Datumsliste
+- **Leerer Zustand** erklärt verständlich: *„Noch keine erkannten Vögel“* – Bilder
+  erscheinen automatisch, sobald Frigate ein `bird`-Event auf der ausgewählten
+  Vogelhaus-Kamera über MQTT meldet; Link zu ⚙️ Einstellungen
+- Bilder werden **nicht** in der DB/Container gespeichert: Frigate liefert sie über
+  `/api/events/<event>/thumbnail.jpg` bzw. `snapshot.jpg` / `clip.mp4`; ist Frigate
+  nicht erreichbar, wird der 1×1-Platzhalter ausgeblendet (Karte bleibt mit Namen/
+  Zähler sichtbar)
 
 ## Config nachträglich ändern
 
@@ -279,15 +302,16 @@ neuen Container `whosatmyfeeder` an und löscht nichts anderes (außer mit `--fo
 ## Tests
 
 - `bash -n install/whosatmyfeeder.sh`, `shellcheck -S warning install/whosatmyfeeder.sh` – sauber
-- `bash harness/run.sh` – **270/270 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
+- `bash harness/run.sh` – **282/282 Assertions grün** (Mock-Harness: pct/pveam/pvesm/qm/
   curl/apt/git/docker/systemctl/ip/hostname/getent; prüft Install-E2E, Bootstrap,
-  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-UI-Patches,
-  Fehlerketten, Status, Uninstall)
-- `python3 ui/test_settings_routes.py` – **11/11 Tests grün** (Flask-Testclient:
+  Config-Flags, Update-Merge, Port/TZ/IP/Version, Arch-Filter, Settings-/Galerie-UI-
+  Patches, Fehlerketten, Status, Uninstall)
+- `python3 ui/test_settings_routes.py` – **14/14 Tests grün** (Flask-Testclient:
   Formular/Passwort-Hiding, Validierung, Verbindungstest, atomisches Speichern,
   YAML-Escaping, Passwort-Erhalt, Auth-Toggle, Layout-Kompatibilität, Frigate-
   Kamera-Abruf `/api/config` + `/api/stats`-Fallback, Checkbox-Mehrfachauswahl,
-  „Kameras laden“-Button, manueller Fallback bei nicht erreichbarem Frigate)
+  „Kameras laden“-Button, manueller Fallback bei nicht erreichbarem Frigate,
+  Galerie-Karten/Vorschaubilder/Leerer-Zustand/DB-Fehler)
 - **Live-Lauf auf ProxSmartHome (PVE 9.1.1, 2026-12-17):** One-Liner installiert
   CT 203 (`10.120.1.184:7766`) erfolgreich, Web-UI HTTP 200 (im CT + vom Host),
   SQLite-DB + Config (600) angelegt; `--status`, `--update` (Config-/DB-Erhalt) und

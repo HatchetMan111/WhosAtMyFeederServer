@@ -7,7 +7,7 @@ Läuft ohne Container/Netz:
 
 import importlib.util
 import os
-import sys
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,7 +55,38 @@ class SettingsUiTest(unittest.TestCase):
             (UI_DIR / "templates" / "settings.html").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
+        (root / "templates" / "gallery.html").write_text(
+            (UI_DIR / "templates" / "gallery.html").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (root / "templates" / "modals_and_scripts.html").write_text(
+            '<div id="snapshotModal"></div><div id="videoModal"></div>',
+            encoding="utf-8",
+        )
+        (root / "data").mkdir()
+        (root / "birdnames.db").write_text("", encoding="utf-8")
+        names = sqlite3.connect(str(root / "birdnames.db"))
+        names.execute("CREATE TABLE birdnames (scientific_name TEXT PRIMARY KEY, common_name TEXT)")
+        names.executemany(
+            "INSERT INTO birdnames VALUES (?, ?)",
+            [("Turdus merula", "Eurasian Blackbird"), ("Parus major", "Great Tit")],
+        )
+        names.commit()
+        names.close()
+        data = sqlite3.connect(str(root / "data" / "speciesid.db"))
+        data.execute(
+            "CREATE TABLE detections ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, detection_time TIMESTAMP NOT NULL, "
+            "detection_index INTEGER NOT NULL, score REAL NOT NULL, "
+            "display_name TEXT NOT NULL, category_name TEXT NOT NULL, "
+            "frigate_event TEXT NOT NULL UNIQUE, camera_name TEXT NOT NULL)"
+        )
+        data.commit()
+        data.close()
+        self.data_db = root / "data" / "speciesid.db"
         os.environ["WAMF_CONFIG_PATH"] = str(root / "config" / "config.yml")
+        os.environ["WAMF_DB_PATH"] = str(self.data_db)
+        os.environ["WAMF_BIRD_DB_PATH"] = str(root / "birdnames.db")
         os.environ["WAMF_DISABLE_RESTART"] = "1"
 
         spec = importlib.util.spec_from_file_location(
@@ -71,7 +102,28 @@ class SettingsUiTest(unittest.TestCase):
 
         app = Flask(__name__, template_folder=str(root / "templates"))
         app.register_blueprint(self.mod.settings_bp)
+        app.register_blueprint(self.mod.gallery_bp)
         app.add_url_rule("/", "index", lambda: "ok")
+        app.add_url_rule(
+            "/frigate/<frigate_event>/thumbnail.jpg",
+            "frigate_thumbnail",
+            lambda frigate_event: "thumb",
+        )
+        app.add_url_rule(
+            "/frigate/<frigate_event>/snapshot.jpg",
+            "frigate_snapshot",
+            lambda frigate_event: "snap",
+        )
+        app.add_url_rule(
+            "/frigate/<frigate_event>/clip.mp4",
+            "frigate_clip",
+            lambda frigate_event: "clip",
+        )
+        app.add_url_rule(
+            "/detections/by_scientific_name/<scientific_name>/<date>",
+            "show_detections_by_scientific_name",
+            lambda scientific_name, date, end_date=None: "details",
+        )
         self.client = app.test_client()
 
     def tearDown(self):
@@ -303,6 +355,53 @@ class SettingsUiTest(unittest.TestCase):
         resp = self.client.get("/settings?saved=1")
         html = resp.get_data(as_text=True)
         self.assertIn("Einstellungen gespeichert und neu gestartet", html)
+
+    def _insert_detection(self, scientific, event, when, score=0.8, camera="vogelhaus"):
+        conn = sqlite3.connect(str(self.data_db))
+        conn.execute(
+            "INSERT INTO detections (detection_time, detection_index, score, display_name, "
+            "category_name, frigate_event, camera_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (when, 1, score, scientific, scientific, event, camera),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_gallery_empty_state(self):
+        resp = self.client.get("/gallery")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Vogel-Galerie", html)
+        self.assertIn("Noch keine erkannten Vögel", html)
+        self.assertIn("/settings", html)
+        self.assertNotIn("card-img-top", html)
+
+    def test_gallery_species_cards_and_preview_images(self):
+        self._insert_detection("Turdus merula", "ev-old", "2026-12-17 10:00:00", 0.80)
+        self._insert_detection("Turdus merula", "ev-best", "2026-12-17 11:30:00", 0.92)
+        self._insert_detection("Parus major", "ev-tit", "2026-12-17 12:00:00", 0.75)
+        self._insert_detection("Unknownus birdus", "ev-unknown", "2026-12-16 09:00:00", 0.71)
+        resp = self.client.get("/gallery")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Eurasian Blackbird", html)
+        self.assertIn("Great Tit", html)
+        self.assertIn("Unknownus birdus", html)
+        self.assertIn("2× erkannt", html)
+        self.assertIn("/frigate/ev-best/thumbnail.jpg", html)
+        self.assertIn("/frigate/ev-tit/thumbnail.jpg", html)
+        self.assertNotIn("/frigate/ev-old/thumbnail.jpg", html)
+        self.assertIn("showSnapshot('/frigate/ev-best/snapshot.jpg', '/frigate/ev-best/clip.mp4')", html)
+        self.assertIn("3 Vogelart(en) · 4 Erkennung(en) insgesamt", html)
+        self.assertIn("/detections/by_scientific_name/", html)
+        self.assertIn("2026-12-17 11:30:00", html)
+
+    def test_gallery_db_error_is_shown(self):
+        self.data_db.write_text("not a sqlite database", encoding="utf-8")
+        resp = self.client.get("/gallery")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Datenbank konnte nicht gelesen werden", html)
+        self.assertIn("Noch keine erkannten Vögel", html)
 
 
 if __name__ == "__main__":
